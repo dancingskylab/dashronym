@@ -17,8 +17,9 @@ extension DashronymTextExtension on Text {
   ///
   /// Plain text and nested `Text.rich` span trees are both processed. Existing
   /// [WidgetSpan]s are preserved, and a [TextSpan] with an explicit
-  /// [TextSpan.semanticsLabel] is left unchanged as an author-controlled
-  /// semantics boundary.
+  /// [TextSpan.semanticsLabel] is excluded from matching. A recognizer
+  /// keeps the entire span if matching would leave it with only whitespace
+  /// or no text. Otherwise its action stays on the surrounding prose.
   ///
   /// [registry], [config], [theme], and [tooltipBuilder] may be inherited from
   /// [DashronymScope]. Explicit values take precedence.

@@ -12,11 +12,11 @@ void main() {
     );
     expect(
       strings.semanticsHintShow('SDK'),
-      'Double tap to show definition for SDK.',
+      'Shows the definition for SDK.',
     );
     expect(
       strings.semanticsHintHide('SDK'),
-      'Double tap to hide definition for SDK.',
+      'Hides the definition for SDK.',
     );
     expect(strings.announceTooltipShown('SDK'), 'Showing definition for SDK.');
     expect(

@@ -2,7 +2,6 @@ import 'dart:ui';
 
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym/src/dashronym_inline.dart';
-import 'package:dashronym/src/dashronym_tooltip_constraints.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,7 +26,6 @@ Future<void> _pumpInline(
   Alignment alignment = Alignment.center,
   Size surfaceSize = const Size(360, 640),
   double? height,
-  DashronymTooltipBuilder? tooltipBuilder,
   Color background = _hostBackground,
   Color? textColor,
   bool highContrast = false,
@@ -65,7 +63,6 @@ Future<void> _pumpInline(
                         description: 'Software Development Kit',
                         theme: theme ?? const DashronymTheme(),
                         textStyle: TextStyle(fontSize: 18, color: textColor),
-                        tooltipBuilder: tooltipBuilder,
                       ),
                 ),
               ),
@@ -166,7 +163,7 @@ void main() {
   }, tags: const ['golden']);
 
   Future<void> openAndMatch(WidgetTester tester, String golden) async {
-    await tester.tap(find.text('SDK'));
+    await tester.tap(find.bySemanticsLabel('SDK'));
     await tester.pumpAndSettle(const Duration(milliseconds: 300));
     await expectLater(
       find.byType(TestWidgetsApp),
@@ -256,43 +253,4 @@ void main() {
     await _pumpInline(tester, textScaler: const TextScaler.linear(2));
     await openAndMatch(tester, 'dashronym_inline_text_scale_2.png');
   }, tags: const ['golden']);
-
-  testWidgets('Custom tooltip builder clamps width in landscape', (
-    tester,
-  ) async {
-    const customTooltipKey = ValueKey('custom-tooltip');
-    await _pumpInline(
-      tester,
-      surfaceSize: const Size(640, 360),
-      height: 360,
-      tooltipBuilder: (context, details) {
-        return DecoratedBox(
-          key: customTooltipKey,
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFFFFF),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: SizedBox(
-            width: 900,
-            child: const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text(
-                'Custom tooltip content that would otherwise overflow horizontally when space is tight.',
-              ),
-            ),
-          ),
-        );
-      },
-    );
-    await tester.tap(find.text('SDK'));
-    await tester.pumpAndSettle(const Duration(milliseconds: 300));
-
-    final renderBox = tester.renderObject<RenderBox>(
-      find.byKey(customTooltipKey),
-    );
-    final width = renderBox.size.width;
-    final maxExpectedWidth = 640 - DashronymTooltipConstraints.outerGutter * 2;
-    expect(width, lessThanOrEqualTo(maxExpectedWidth));
-    expect(width, closeTo(600, 0.1));
-  });
 }

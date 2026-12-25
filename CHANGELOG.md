@@ -1,3 +1,85 @@
+## 1.0.0-rc.1
+
+This candidate stabilizes the 0.3.0 API after Dashronym became independent
+of Flutter's Material and Cupertino libraries. Flutter remains the only
+runtime dependency.
+
+**Upgrading from 0.3.x?** Your code, themes and builders still compile, and
+the SDK minimums are unchanged. Check two things.
+
+- Check [accessible names](MIGRATION.md#label-text-inside-other-controls)
+  in buttons, list tiles, fields and headings. They now include the terms.
+- If a widget test taps `find.text('SDK')`, switch to
+  `find.bySemanticsLabel('SDK')`. A label in a tile or card now joins its
+  other text. The guide lists
+  [finders that work in both versions](MIGRATION.md#widget-tests-for-inline-terms).
+
+### Changed
+
+- The displayed sentence names common controls automatically. An explicit
+  `semanticsLabel` overrides it. Replaced prose no longer leaves empty
+  stops for its identifiers.
+- Page selection excludes open definitions. A custom card can provide its
+  own `SelectableRegion`.
+- Each paragraph keeps its own Tab order. To order a widget inside the text
+  against the rest of the page, put the `FocusTraversalOrder` around the
+  `DashronymText`.
+
+### Fixed
+
+- Keep acronyms in the text layout. Selection preserves line breaks and
+  copying mixed-direction text spans adds no invisible direction marks.
+  Text around embedded widgets copies in order, even when wrapped.
+- Leave words with accented and other Latin letters whole. Registering `CAF`
+  no longer matches inside `CAFÉ`, even across a style change. Digits of
+  any script and subscripts join a
+  word as ASCII digits do, so `SDK２` and `CO₂` stay whole. Terms still match
+  beside letters of other scripts, as in `このSDKを`. Invalid surrogate
+  delimiters fail during configuration.
+- Read the prose, terms, links and embedded controls of a paragraph in order.
+  Expose each definition once. English hints no longer assume a touchscreen.
+- Keep embedded widget state and keyboard focus when the glossary changes.
+  Keep focus visible on text with an opaque background.
+- Keep the same occurrence of a term focused when earlier prose changes.
+  Blank space above a term beside a tall widget no longer opens its card.
+- Preserve the original action and text of links made entirely of terms.
+  Keep the first spoken run's identifier and avoid repeating prose labels.
+- **macOS and Linux** — Give the close button a localized accessible name.
+  On macOS, request a VoiceOver announcement when Tab moves to it.
+- **Web** — Open the card on the first press of a screen reader. Moving a
+  screen reader to a term no longer opens it. Keep the button name and
+  description stable so readers can continue with the definition. Restore
+  focus to the term even when Close receives focus and a press in one frame.
+  Remove the accessibility link to the card when it closes.
+- Keep taps, swipes and hover on a card away from the page behind it. In
+  selectable text, a card stays open while a finger rests on it.
+- Keep the close button within reach on narrow cards and while scrolling long
+  definitions. Scroll long definitions with the keyboard from the term or
+  Close. Allow definitions to wrap even in a single-line host.
+- Tab and Shift+Tab move past a custom card with nothing to focus. Before,
+  focus moved into the card and only Escape got it out. When a card's last
+  control removes itself, focus returns to the term.
+- Outside a browser, ↑ and ↓ move on past an open card unless the app maps
+  them to its own shortcuts. A long definition scrolls first.
+- Keep a custom card's scroll position separate from its page. Opening one
+  inside an expandable section with a `PageStorageKey` no longer throws.
+- Keep cards open through on-screen keyboard changes. Remove cards when
+  their tab's animations are muted. Returning from a page or dialog no
+  longer reopens a dismissed card.
+- Avoid rendering errors when a list keeps an offscreen term alive.
+  Moving an open term to a new scope or rotating a pane now dismisses
+  its card without triggering a Flutter assertion.
+- Skip closing cards during Tab traversal. Dismiss on ancestor scrolling,
+  except when moving focus scrolls to the term or its card. Clear hover state
+  when a card disappears. Pending announcements use the current definition.
+
+### Performance
+
+- Rich paragraphs share one parser across spans and reuse unchanged text
+  and stock controls. The parser skips unnecessary checks for ordinary prose.
+- An acronym creates its animations on first use and listens for scrolling
+  and window changes only while its definition is open.
+
 ## 0.3.0 - 2026-11-14
 
 Dashronym now depends only on Flutter's widgets library, so it works the same

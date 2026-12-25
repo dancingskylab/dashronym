@@ -294,6 +294,23 @@ void main() {
       expect(actualTop, 0);
     });
 
+    test('keeps the card visible when the keyboard covers its term', () {
+      const anchor = Offset(50, 600);
+      const card = Size(180, 80);
+      final offset = DashronymTooltipPositioner.resolveOffset(
+        overlaySize: const Size(400, 720),
+        anchorTopLeft: anchor,
+        anchorSize: const Size(80, 20),
+        tooltipSize: card,
+        theme: theme,
+        padding: EdgeInsets.zero,
+        keyboardInset: 340,
+        direction: TextDirection.ltr,
+      );
+
+      expect(anchor.dy + offset.dy + card.height, 720 - 340 - 8);
+    });
+
     test('handles a keyboard inset larger than the remaining viewport', () {
       const overlaySize = Size(300, 240);
       const anchorTopLeft = Offset(40, 80);

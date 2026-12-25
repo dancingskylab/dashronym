@@ -1,7 +1,6 @@
 // DashronymText matches Text on hyphenation and on the text-spacing overrides
 // that web accessibility settings publish through MediaQuery.
 import 'package:dashronym/dashronym.dart';
-import 'package:dashronym/src/dashronym_inline.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -10,7 +9,7 @@ import 'support/dashronym_test_host.dart';
 final _registry = DashronymRegistry({'SDK': 'Software Development Kit'});
 const _bare = DashronymConfig(enableBareAcronyms: true);
 
-/// The paragraph's own RichText; each trigger renders another inside it.
+/// The paragraph's own RichText.
 RichText _paragraph(WidgetTester tester) {
   return tester.widget<RichText>(find.byType(RichText).first);
 }
@@ -101,14 +100,7 @@ void main() {
       expectSpacing(span.style);
     }
 
-    // Each trigger is a Text, which applies the overrides itself.
-    final trigger = tester.widget<RichText>(
-      find.descendant(
-        of: find.byType(DashronymInline),
-        matching: find.byType(RichText),
-      ),
-    );
-    expectSpacing(trigger.text.style);
+    expectSpacing(spans.singleWhere((span) => span.text == 'SDK').style);
   });
 
   testWidgets('without overrides, text styles are left alone', (tester) async {

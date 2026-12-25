@@ -7,37 +7,62 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+// Check the whole directive, including conditional URIs on following lines.
 final _designSystemDirective = RegExp(
-  r'''^\s*(import|export)\s+['"]package:(flutter/(material|cupertino)\.dart|material_ui/|cupertino_ui/)''',
+  r'''^[ \t]*(?:import|export)\b[^;]*?['"]package:'''
+  r'''(?:flutter/(?:material|cupertino)\.dart['"]|(?:material|cupertino)_ui/)''',
+  multiLine: true,
 );
 
 void main() {
-  test('lib/ imports no design system', () {
-    final offenders = <String>[];
-    final sources = Directory('lib')
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((file) => file.path.endsWith('.dart'));
-    for (final file in sources) {
-      final lines = file.readAsLinesSync();
-      for (var i = 0; i < lines.length; i++) {
-        if (_designSystemDirective.hasMatch(lines[i])) {
-          offenders.add('${file.path}:${i + 1}');
+  test('guard checks direct and conditional design-system URIs', () {
+    for (final directive in [
+      "import 'package:flutter/material.dart';",
+      'export\n  "package:flutter/cupertino.dart";',
+      "import 'stub.dart'\n  if (dart.library.ui) 'package:material_ui/ui.dart';",
+      "export 'package:cupertino_ui/cupertino_ui.dart' show CupertinoApp;",
+    ]) {
+      expect(directive, matches(_designSystemDirective));
+    }
+    expect(
+      "import 'package:flutter/widgets.dart';\n"
+      "// import 'package:flutter/material.dart';",
+      isNot(matches(_designSystemDirective)),
+    );
+  });
+
+  for (final root in ['lib', 'test']) {
+    test('$root/ imports and exports no design system', () {
+      final offenders = <String>[];
+      final sources = Directory(root)
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'));
+      for (final file in sources) {
+        final source = file.readAsStringSync();
+        for (final directive in _designSystemDirective.allMatches(source)) {
+          final line = source.substring(0, directive.start).split('\n').length;
+          offenders.add('${file.path}:$line');
         }
       }
-    }
-    expect(offenders, isEmpty);
-  });
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Use design systems in example/ only.',
+      );
+    });
+  }
 
   test('the package depends on no design system', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     final dependencies =
         RegExp(
-          r'^dependencies:\n((?:[ \t]+.*\n|\n)*)',
+          r'^dependencies:\r?\n((?:[ \t]+.*\r?\n|\r?\n)*)',
           multiLine: true,
         ).firstMatch(pubspec)?.group(1) ??
         '';
 
+    expect(dependencies, isNotEmpty);
     expect(dependencies, isNot(contains('material_ui')));
     expect(dependencies, isNot(contains('cupertino_ui')));
   });

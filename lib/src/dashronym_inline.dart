@@ -32,9 +32,11 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show DisplayFeature;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, internal;
+    show TargetPlatform, defaultTargetPlatform, internal, kIsWeb, listEquals;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/widgets.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -122,25 +124,8 @@ class const DashronymTooltipDetails({
 /// The trigger text inherits [textStyle] and can be customized by
 /// [DashronymTheme] (e.g., underline, thickness, fade durations, offsets).
 ///
-/// Typical usage inside a `WidgetSpan`:
-/// ```dart
-/// Text.rich(
-///   TextSpan(
-///     children: [
-///       WidgetSpan(
-///         alignment: PlaceholderAlignment.baseline,
-///         baseline: TextBaseline.alphabetic,
-///         child: DashronymInline(
-///           acronym: 'SDK',
-///           description: 'Software Development Kit',
-///           theme: myDashronymTheme,
-///           textStyle: DefaultTextStyle.of(context).style,
-///         ),
-///       ),
-///     ],
-///   ),
-/// );
-/// ```
+/// In a paragraph, Flutter paints the letters and the control covers their
+/// laid-out bounds. A standalone control paints its own label.
 ///
 /// Semantics:
 /// This widget exposes a button role, expanded/collapsed state, and a dynamic
@@ -162,11 +147,52 @@ class DashronymInline extends StatefulWidget {
     required this.theme,
     required this.textStyle,
     this.tooltipBuilder,
-    this.textScaler,
     this.locale,
     this.spellOut,
     this.semanticsIdentifier,
-  });
+  }) : _rangeStart = null,
+       onHighlight = null;
+
+  /// The same disclosure control over text painted by the parent paragraph.
+  @internal
+  DashronymInline.forRange(
+    DashronymInline trigger,
+    int start, {
+    super.key,
+    required this.onHighlight,
+  }) : _rangeStart = start,
+       acronym = trigger.acronym,
+       description = trigger.description,
+       theme = trigger.theme,
+       textStyle = trigger.textStyle,
+       tooltipBuilder = trigger.tooltipBuilder,
+       locale = trigger.locale,
+       spellOut = trigger.spellOut,
+       semanticsIdentifier = trigger.semanticsIdentifier;
+
+  final int? _rangeStart;
+
+  /// Asks the parent paragraph to show or hide the focus color.
+  @internal
+  final ValueChanged<bool>? onHighlight;
+
+  /// Style shared by standalone triggers and terms painted in a paragraph.
+  @internal
+  TextStyle triggerStyle([TextStyle fallback = const TextStyle()]) {
+    final base = textStyle ?? fallback;
+    var style = base.copyWith(
+      decoration: theme.underline
+          ? TextDecoration.underline
+          : TextDecoration.none,
+      decorationStyle: theme.decorationStyle,
+      decorationThickness: theme.decorationThickness,
+      fontWeight: base.fontWeight ?? FontWeight.w600,
+    );
+    if (theme.acronymStyle case final acronymStyle?) {
+      style = style.merge(acronymStyle);
+    }
+    return style;
+  }
 
   /// The acronym text shown inline (e.g., `"SDK"`).
   final String acronym;
@@ -186,15 +212,6 @@ class DashronymInline extends StatefulWidget {
 
   /// Allows callers to provide a custom tooltip instead of [DashronymTooltipCard].
   final DashronymTooltipBuilder? tooltipBuilder;
-
-  /// Overrides scaling for the inline trigger text.
-  ///
-  /// This is primarily used by Dashronym's [WidgetSpan] adapter, because
-  /// Flutter scales inline widgets automatically. Direct [DashronymInline]
-  /// instances should normally leave this `null` to honor the ambient
-  /// [MediaQuery] text scaler.
-  @internal
-  final TextScaler? textScaler;
 
   /// Locale inherited from the authored source span, when present.
   @internal
@@ -216,6 +233,15 @@ class DashronymInline extends StatefulWidget {
   State<DashronymInline> createState() => _DashronymInlineState();
 }
 
+typedef _ViewMetrics = ({
+  Size size,
+  double ratio,
+  EdgeInsets viewPadding,
+  EdgeInsets viewInsets,
+  EdgeInsets padding,
+  List<DisplayFeature> features,
+});
+
 class _DashronymInlineState extends State<DashronymInline>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final OverlayPortalController _portalController = OverlayPortalController(
@@ -225,10 +251,11 @@ class _DashronymInlineState extends State<DashronymInline>
   bool _tooltipVisible = false;
   bool _showFocusHighlight = false;
   Timer? _announceDebounce;
-  ScrollPosition? _scrollPosition;
+  Set<ScrollPosition> _scrollPositions = const {};
+  ScrollController? _definitionScroll;
   DashronymTooltipController? _tooltipController;
   late final DashronymTooltipInteraction _interaction;
-  late final AnimationController _fadeController;
+  AnimationController? _fadeController;
   late CurvedAnimation _opacity;
   late CurvedAnimation _scaleCurve;
   late Animation<double> _scale;
@@ -240,18 +267,20 @@ class _DashronymInlineState extends State<DashronymInline>
   };
   late final OnKeyEventCallback _earlyEscapeHandler = _handleEarlyEscape;
   late final KeyEventCallback _unfocusedEscapeHandler = _handleUnfocusedEscape;
-  bool _keyboardHandlerRegistered = false;
+  bool _listening = false;
   bool _isDisposing = false;
   int _visibilityGeneration = 0;
   Orientation? _lastOrientation;
-  Object? _viewMetrics;
+  _ViewMetrics? _viewMetrics;
   bool _triggerHasPrimaryFocus = false;
-  final FocusTraversalPolicy _traversalPolicy = OrderedTraversalPolicy();
+  bool _deferWebFocus = false;
+  late final FocusTraversalPolicy _traversalPolicy = OrderedTraversalPolicy(
+    requestFocusCallback: _requestFocus,
+  );
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _interaction = DashronymTooltipInteraction(
       showTooltip: _show,
       hideTooltip: _hide,
@@ -260,45 +289,39 @@ class _DashronymInlineState extends State<DashronymInline>
       hoverHideDelay:
           widget.theme.hoverHideDelay ?? widget.theme.hoverShowDelay,
     );
-    _interaction.triggerFocusNode.addListener(_handleTriggerFocusNodeChange);
-    _fadeController = AnimationController(
-      vsync: this,
-      duration: widget.theme.tooltipFadeDuration,
-      value: 0,
-      debugLabel: 'DashronymTooltip',
-    );
-    _configureAnimations(widget.theme);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _isDisposing) return;
-      _attachScrollListener();
-    });
+    _interaction.triggerFocusNode
+      ..onKeyEvent = _handleDefinitionScroll
+      ..addListener(_handleTriggerFocusNodeChange);
   }
 
   @override
   void dispose() {
     _isDisposing = true;
+    if (widget.onHighlight case final highlight? when _showFocusHighlight) {
+      // The paragraph cannot rebuild while it removes this control.
+      WidgetsBinding.instance.addPostFrameCallback((_) => highlight(false));
+    }
     _visibilityGeneration++;
     _announceDebounce?.cancel();
-    _scrollPosition?.removeListener(_handleScrollDismiss);
-    _scrollPosition = null;
     _hide(immediate: true, announce: false);
     _tooltipController?.release(this);
     _tooltipController = null;
-    _unregisterKeyboardHandler();
     _interaction.triggerFocusNode.removeListener(
       _handleTriggerFocusNodeChange,
     );
     _interaction.dispose();
-    _disposeAnimations();
-    _fadeController.dispose();
-    WidgetsBinding.instance.removeObserver(this);
+    _definitionScroll?.dispose();
+    if (_fadeController case final controller?) {
+      _disposeAnimations();
+      controller.dispose();
+    }
     super.dispose();
   }
 
   @visibleForTesting
   void debugRemoveEntry() {
     _visibilityGeneration++;
-    _unregisterKeyboardHandler();
+    _stopListening();
     _portalController.hide();
     _tooltipVisible = false;
     _tooltipController?.release(this);
@@ -307,35 +330,46 @@ class _DashronymInlineState extends State<DashronymInline>
   @override
   void didUpdateWidget(covariant DashronymInline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.theme.enableHover && !widget.theme.enableHover) {
+      _interaction.disableHover();
+    }
     _interaction.updateHoverDelays(
       showDelay: widget.theme.hoverShowDelay,
       hideDelay: widget.theme.hoverHideDelay ?? widget.theme.hoverShowDelay,
     );
+    final controller = _fadeController;
+    if (controller == null) return;
     if (oldWidget.theme.tooltipFadeDuration !=
         widget.theme.tooltipFadeDuration) {
-      _fadeController.duration = widget.theme.tooltipFadeDuration;
+      controller.duration = widget.theme.tooltipFadeDuration;
     }
     if (_animationSettingsChanged(oldWidget.theme, widget.theme)) {
       _disposeAnimations();
-      _configureAnimations(widget.theme);
+      _configureAnimations(controller, widget.theme);
     }
   }
 
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
-    // Every view's metric change notifies every binding observer. In a
-    // multi-window app, ignore changes that belong to other views.
-    // Without a view to compare, hide as before.
+    // A resize or a new safe area can move the trigger away from its card.
+    // Every view notifies every observer, so compare only this trigger's view.
     final metrics = _currentViewMetrics();
-    if (metrics != null && metrics == _viewMetrics) return;
-    _viewMetrics = metrics;
-    final orientation = _windowOrientation();
-    if (_tooltipVisible) {
+    final previous = _viewMetrics;
+    if (metrics == null ||
+        previous == null ||
+        metrics.size != previous.size ||
+        metrics.ratio != previous.ratio ||
+        metrics.viewPadding != previous.viewPadding ||
+        !listEquals(metrics.features, previous.features)) {
       _hide(immediate: true);
+      return;
     }
-    if (orientation != null) {
-      _lastOrientation = orientation;
+    // Refresh the portal's root overlay insets even when a scaffold removes
+    // the keyboard inset from the trigger's own MediaQuery.
+    if (metrics.viewInsets != previous.viewInsets ||
+        metrics.padding != previous.padding) {
+      setState(() => _viewMetrics = metrics);
     }
   }
 
@@ -352,69 +386,114 @@ class _DashronymInlineState extends State<DashronymInline>
       _tooltipController?.release(this);
       _tooltipController = nextTooltipController;
     }
-    _viewMetrics = _currentViewMetrics();
-    final orientation = MediaQuery.maybeOf(context)?.orientation;
-    if (orientation != null && _lastOrientation != orientation) {
-      if (_lastOrientation != null) {
-        _hide(immediate: true); // coverage:ignore-line
-      }
-      _lastOrientation = orientation;
+    // A muted tab cannot finish a fade. Remove its portal after the build,
+    // even if the reader had already started closing it.
+    if (_portalController.isShowing && !TickerMode.valuesOf(context).enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _portalController.isShowing &&
+            !TickerMode.valuesOf(context).enabled) {
+          _hide(immediate: true, announce: false);
+        }
+      });
+      return;
     }
-    _attachScrollListener();
+    if (!_tooltipVisible) return;
+    if (_lastOrientation != MediaQuery.maybeOrientationOf(context)) {
+      _hide(immediate: true);
+      return;
+    }
+    _attachScrollListeners();
   }
 
-  /// The metrics of this trigger's view that affect where its card goes.
-  Object? _currentViewMetrics() {
+  _ViewMetrics? _currentViewMetrics() {
     final view = View.maybeOf(context);
     if (view == null) return null;
     final ratio = view.devicePixelRatio;
     return (
-      view.physicalSize,
-      ratio,
-      EdgeInsets.fromViewPadding(view.padding, ratio),
-      EdgeInsets.fromViewPadding(view.viewPadding, ratio),
-      EdgeInsets.fromViewPadding(view.viewInsets, ratio),
-      // The same list until this view's configuration changes.
-      view.displayFeatures,
+      size: view.physicalSize,
+      ratio: ratio,
+      viewPadding: EdgeInsets.fromViewPadding(view.viewPadding, ratio),
+      viewInsets: EdgeInsets.fromViewPadding(view.viewInsets, ratio),
+      padding: EdgeInsets.fromViewPadding(view.padding, ratio),
+      features: view.displayFeatures,
     );
   }
 
-  Orientation? _windowOrientation() {
-    final view = View.maybeOf(context);
-    if (view == null) return null;
-    final logicalSize = view.physicalSize / view.devicePixelRatio;
-    if (logicalSize.width == 0 || logicalSize.height == 0) return null;
-    return logicalSize.width > logicalSize.height
-        ? Orientation.landscape
-        : Orientation.portrait;
-  }
-
-  void _attachScrollListener() {
+  void _attachScrollListeners() {
     if (_isDisposing) return;
-    final scrollableState = Scrollable.maybeOf(context);
-    final newPosition = scrollableState?.position;
-    if (identical(_scrollPosition, newPosition)) return;
-    _scrollPosition?.removeListener(_handleScrollDismiss);
-    _scrollPosition = newPosition;
-    _scrollPosition?.addListener(_handleScrollDismiss);
+    // An outer page can move a term even when its own horizontal scroller
+    // stays still. Walk up from the trigger to exclude the card's scroll view.
+    final positions = <ScrollPosition>{};
+    var scrollable = Scrollable.maybeOf(context);
+    while (scrollable != null) {
+      positions.add(scrollable.position);
+      scrollable = Scrollable.maybeOf(scrollable.context);
+    }
+    for (final old in _scrollPositions.difference(positions)) {
+      old.removeListener(_handleScrollDismiss);
+    }
+    for (final added in positions.difference(_scrollPositions)) {
+      added.addListener(_handleScrollDismiss);
+    }
+    _scrollPositions = positions;
   }
 
   void _handleScrollDismiss() {
     if (!_tooltipVisible || _isDisposing) return;
+    final generation = _visibilityGeneration;
+    final focusMoves = _focusMoves;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _isDisposing) return;
+      if (!mounted || _isDisposing || generation != _visibilityGeneration) {
+        return;
+      }
+      // Any traversal policy scrolls the page to reveal the control it
+      // focuses, even one in the card above the page. Only a page that moves
+      // on its own takes the card away from its term.
+      if (focusMoves != _focusMoves && _focusOnTermOrCard) return;
       _hide();
     });
   }
 
-  void _configureAnimations(DashronymTheme theme) {
+  // Focus changes while the card is open, applied after any scrolling that
+  // revealed the newly focused control.
+  int _focusMoves = 0;
+
+  void _handleFocusMove() => _focusMoves++;
+
+  bool get _focusOnTermOrCard {
+    final focus = FocusManager.instance.primaryFocus;
+    final card = _interaction.tooltipFocusScope;
+    return focus != null &&
+        (focus == _interaction.triggerFocusNode ||
+            focus == card ||
+            focus.ancestors.contains(card));
+  }
+
+  // Most terms in a long article are never opened. Give a term its ticker
+  // and curves on first use, then reuse them across opens and reversals.
+  AnimationController _createAnimations() {
+    final controller = AnimationController(
+      vsync: this,
+      duration: widget.theme.tooltipFadeDuration,
+      value: 0,
+      debugLabel: 'DashronymTooltip',
+    );
+    _configureAnimations(controller, widget.theme);
+    return controller;
+  }
+
+  void _configureAnimations(
+    AnimationController controller,
+    DashronymTheme theme,
+  ) {
     _opacity = CurvedAnimation(
-      parent: _fadeController,
+      parent: controller,
       curve: theme.tooltipFadeInCurve,
       reverseCurve: theme.tooltipFadeOutCurve,
     );
     _scaleCurve = CurvedAnimation(
-      parent: _fadeController,
+      parent: controller,
       curve: theme.tooltipScaleInCurve,
       reverseCurve: theme.tooltipScaleOutCurve,
     );
@@ -439,6 +518,103 @@ class _DashronymInlineState extends State<DashronymInline>
         previous.tooltipScaleOutCurve != next.tooltipScaleOutCurve ||
         previous.tooltipScaleBegin != next.tooltipScaleBegin ||
         previous.tooltipScaleEnd != next.tooltipScaleEnd;
+  }
+
+  // The stock close button is a sibling of the scroll view. Its keys bubble
+  // through the same focus tree as the trigger, even in a root overlay.
+  KeyEventResult _handleDefinitionScroll(FocusNode node, KeyEvent event) {
+    final controller = _definitionScroll;
+    if (!_tooltipVisible ||
+        widget.tooltipBuilder != null ||
+        controller == null ||
+        !controller.hasClients ||
+        event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final position = controller.position;
+    if (keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isShiftPressed ||
+        !position.hasContentDimensions) {
+      return KeyEventResult.ignored;
+    }
+    // Let Shortcuts resolve a new arrow press at the edge. A held key
+    // should stop scrolling there without moving focus out of the card.
+    final verticalArrow =
+        !kIsWeb &&
+        (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+            event.logicalKey == LogicalKeyboardKey.arrowUp);
+    if (position.maxScrollExtent <= position.minScrollExtent) {
+      return verticalArrow && event is KeyRepeatEvent
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    // Match Flutter's default line and page increments. Keep most keys even
+    // at an edge so they cannot scroll the article and dismiss the card.
+    final offset = position.pixels;
+    final page = position.viewportDimension * 0.8;
+    final target = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => offset + 50,
+      LogicalKeyboardKey.arrowUp => offset - 50,
+      LogicalKeyboardKey.pageDown => offset + page,
+      LogicalKeyboardKey.pageUp => offset - page,
+      LogicalKeyboardKey.end => position.maxScrollExtent,
+      LogicalKeyboardKey.home => position.minScrollExtent,
+      _ => null,
+    };
+    if (target == null) return KeyEventResult.ignored;
+    final next = target.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (next != offset) {
+      position.jumpTo(next);
+    } else if (verticalArrow && event is KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // Flutter scrolls every view around a control to reveal it. The card floats
+  // above the page, so stop at its own scroll views. Moving the page would
+  // dismiss the card.
+  void _requestFocus(
+    FocusNode node, {
+    ScrollPositionAlignmentPolicy? alignmentPolicy,
+    double? alignment,
+    Duration? duration,
+    Curve? curve,
+  }) {
+    if (!node.ancestors.contains(_interaction.tooltipFocusScope)) {
+      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+        node,
+        alignmentPolicy: alignmentPolicy,
+        alignment: alignment,
+        duration: duration,
+        curve: curve,
+      );
+      return;
+    }
+    node.requestFocus();
+    var context = node.context!;
+    final target = context.findRenderObject();
+    var scrollable = Scrollable.maybeOf(context);
+    while (scrollable != null &&
+        !_scrollPositions.contains(scrollable.position)) {
+      scrollable.position.ensureVisible(
+        context.findRenderObject()!,
+        targetRenderObject: target,
+        alignment: alignment ?? 1,
+        alignmentPolicy:
+            alignmentPolicy ?? ScrollPositionAlignmentPolicy.explicit,
+        duration: duration ?? Duration.zero,
+        curve: curve ?? Curves.ease,
+      );
+      context = scrollable.context;
+      scrollable = Scrollable.maybeOf(context);
+    }
   }
 
   bool _dismissesOnEscape(KeyEvent event) {
@@ -477,21 +653,37 @@ class _DashronymInlineState extends State<DashronymInline>
     return true;
   }
 
-  void _registerKeyboardHandler() {
-    if (_keyboardHandlerRegistered) return;
-    FocusManager.instance.addEarlyKeyEventHandler(_earlyEscapeHandler);
+  void _startListening() {
+    if (_listening) return;
+    _viewMetrics = _currentViewMetrics();
+    _lastOrientation = MediaQuery.maybeOrientationOf(context);
+    WidgetsBinding.instance.addObserver(this);
+    _attachScrollListeners();
+    FocusManager.instance
+      ..addEarlyKeyEventHandler(_earlyEscapeHandler)
+      ..addListener(_handleFocusMove);
     HardwareKeyboard.instance.addHandler(_unfocusedEscapeHandler);
-    _keyboardHandlerRegistered = true;
+    _listening = true;
   }
 
-  void _unregisterKeyboardHandler() {
-    if (!_keyboardHandlerRegistered) return;
-    FocusManager.instance.removeEarlyKeyEventHandler(_earlyEscapeHandler);
+  void _stopListening() {
+    if (!_listening) return;
+    WidgetsBinding.instance.removeObserver(this);
+    for (final position in _scrollPositions) {
+      position.removeListener(_handleScrollDismiss);
+    }
+    _scrollPositions = const {};
+    _viewMetrics = null;
+    FocusManager.instance
+      ..removeEarlyKeyEventHandler(_earlyEscapeHandler)
+      ..removeListener(_handleFocusMove);
     HardwareKeyboard.instance.removeHandler(_unfocusedEscapeHandler);
-    _keyboardHandlerRegistered = false;
+    _listening = false;
   }
 
-  void _announce(String message) {
+  // Resolve strings and the current definition at delivery. Both may change
+  // while the announcement is waiting for rapid navigation to settle.
+  void _announce(String Function(DashronymLocalizations) message) {
     if (_isDisposing || !MediaQuery.supportsAnnounceOf(context)) return;
     _announceDebounce?.cancel();
     _announceDebounce = Timer(const Duration(milliseconds: 200), () {
@@ -502,7 +694,7 @@ class _DashronymInlineState extends State<DashronymInline>
       unawaited(
         SemanticsService.sendAnnouncement(
           view,
-          message,
+          message(DashronymLocalizations.of(context)),
           Directionality.of(context),
         ).catchError((Object error, StackTrace stackTrace) {
           FlutterError.reportError(
@@ -530,6 +722,14 @@ class _DashronymInlineState extends State<DashronymInline>
     });
   }
 
+  // A dialog on the root navigator can take focus from a nested page even
+  // while that page remains the current route on its own navigator.
+  bool _routeLostFocus() {
+    final page = ModalRoute.of(context)?.subtreeContext;
+    return page != null &&
+        !FocusScope.of(page, createDependency: false).hasFocus;
+  }
+
   void _toggle() {
     if (_tooltipVisible) {
       _hide();
@@ -539,10 +739,12 @@ class _DashronymInlineState extends State<DashronymInline>
   }
 
   void _show() {
-    if (_tooltipVisible || _isDisposing) return;
+    if (_tooltipVisible ||
+        _isDisposing ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
     _interaction.cancelPending();
-
-    final strings = DashronymLocalizations.of(context);
 
     _tooltipController?.activate(
       this,
@@ -552,12 +754,12 @@ class _DashronymInlineState extends State<DashronymInline>
     setState(() {
       _tooltipVisible = true;
     });
-    _registerKeyboardHandler();
+    _startListening();
     _portalController.show();
-    _fadeController.forward();
+    (_fadeController ??= _createAnimations()).forward();
 
     _announce(
-      strings.announceTooltipContent(
+      (strings) => strings.announceTooltipContent(
         widget.acronym,
         widget.description,
       ),
@@ -569,13 +771,13 @@ class _DashronymInlineState extends State<DashronymInline>
     bool announce = true,
     bool restoreFocus = false,
   }) {
+    // Losing focus while the overlay fades must not restart dismissal or
+    // claim focus back from a user who has already moved on.
+    if (!_tooltipVisible && !immediate) return;
     _interaction.cancelPending();
     _announceDebounce?.cancel();
-    _unregisterKeyboardHandler();
+    _stopListening();
     if (!_tooltipVisible && !_portalController.isShowing) {
-      if (restoreFocus) {
-        _interaction.restoreTriggerFocus();
-      }
       return;
     }
 
@@ -589,34 +791,68 @@ class _DashronymInlineState extends State<DashronymInline>
       if (_portalController.isShowing) {
         _portalController.hide();
       }
+      _interaction.handleTooltipRemoved();
       _tooltipController?.release(this);
       if (!mounted || _isDisposing) {
         return;
       }
+      // Remove the web traversal anchor after the card finishes fading.
+      if (kIsWeb) setState(() {});
       if (announce && wasVisible) {
-        final strings = DashronymLocalizations.of(context);
-        _announce(strings.announceTooltipHidden(widget.acronym));
-      }
-      if (restoreFocus) {
-        _interaction.restoreTriggerFocus();
+        _announce((strings) => strings.announceTooltipHidden(widget.acronym));
       }
     }
 
     if (mounted && !_isDisposing && wasVisible) {
       setState(() {
         _tooltipVisible = false;
+        _deferWebFocus =
+            kIsWeb &&
+            restoreFocus &&
+            SemanticsBinding.instance.semanticsEnabled;
       });
+      // A browser can focus and activate Close between semantics frames.
+      // Publish the focus loss once so the web engine sees the return to
+      // the trigger. Report live focus next frame in case the user moved on.
+      if (_deferWebFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_isDisposing) setState(() => _deferWebFocus = false);
+        });
+      }
+      if (restoreFocus) _interaction.restoreTriggerFocus();
     } else {
       _tooltipVisible = false;
     }
     if (immediate) {
-      _fadeController.stop();
-      _fadeController.value = 0;
-      completeRemoval();
+      _fadeController!.value = 0;
+      // A new scope or local orientation can dismiss a card during build.
+      // Stop painting now, but only detach the portal outside that frame.
+      // completeRemoval checks that this is still the same dismissal.
+      final binding = WidgetsBinding.instance;
+      if (!_isDisposing &&
+          binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+        binding.addPostFrameCallback((_) => completeRemoval());
+      } else {
+        completeRemoval();
+      }
       return;
     }
 
-    _fadeController.reverse().whenComplete(completeRemoval);
+    _fadeController!.reverse().whenComplete(completeRemoval);
+  }
+
+  // Flutter 3.50 on macOS updates the focus flag on Tab without posting
+  // a native focus-change notification. Share the existing announcement
+  // timer so rapid traversal never queues two competing messages.
+  void _handleMacCloseFocusChange(bool focused) {
+    if (!_tooltipVisible || _isDisposing) return;
+    if (!focused) {
+      _announceDebounce?.cancel();
+    } else if (SemanticsBinding.instance.semanticsEnabled) {
+      _announce(
+        (strings) => strings.closeButtonLabel(widget.acronym),
+      );
+    }
   }
 
   Widget _buildTooltip(BuildContext context) {
@@ -632,44 +868,36 @@ class _DashronymInlineState extends State<DashronymInline>
           description: widget.description,
           theme: widget.theme,
           onClose: () => _hide(restoreFocus: true),
+          definitionScrollController: _definitionScroll ??= ScrollController(
+            keepScrollOffset: false,
+          ),
+          onMacCloseFocusChange: _handleMacCloseFocusChange,
           textColorHint: widget.textStyle?.color,
         );
   }
 
-  TextStyle _effectiveTextStyle(BuildContext context) {
-    final base = widget.textStyle ?? DefaultTextStyle.of(context).style;
-    var style = base.copyWith(
-      decoration: widget.theme.underline
-          ? TextDecoration.underline
-          : TextDecoration.none,
-      decorationStyle: widget.theme.decorationStyle,
-      decorationThickness: widget.theme.decorationThickness,
-      fontWeight: base.fontWeight ?? FontWeight.w600,
+  Widget _buildTrigger(BuildContext context) {
+    // The parent paragraph shows the letters and their highlight.
+    if (widget._rangeStart != null) return const SizedBox.expand();
+    var style = widget.triggerStyle(DefaultTextStyle.of(context).style);
+    final highlight = _showFocusHighlight
+        ? DashronymCardPalette.focusHighlight(
+            context,
+            widget.theme,
+            style.color,
+          )
+        : null;
+    if (highlight != null) style = style.copyWith(backgroundColor: highlight);
+    return Text(
+      widget.acronym,
+      style: style,
+      locale: widget.locale,
     );
-    if (widget.theme.acronymStyle case final acronymStyle?) {
-      style = style.merge(acronymStyle);
-    }
-    if (_showFocusHighlight) {
-      style = style.copyWith(
-        backgroundColor: DashronymCardPalette.focusHighlight(
-          context,
-          widget.theme,
-          style.color,
-        ),
-      );
-    }
-    return style;
   }
 
   @override
   Widget build(BuildContext context) {
-    final strings = DashronymLocalizations.of(context);
-    final textWidget = Text(
-      widget.acronym,
-      style: _effectiveTextStyle(context),
-      textScaler: widget.textScaler,
-      locale: widget.locale,
-    );
+    final textWidget = _buildTrigger(context);
 
     // The Semantics below speaks for the whole trigger: it carries the label
     // and the tap action, so the text and the gesture detector stay silent.
@@ -691,11 +919,12 @@ class _DashronymInlineState extends State<DashronymInline>
       ),
     );
 
-    result = DashronymTooltipOverlay(
+    Widget portal(Widget child) => DashronymTooltipOverlay(
       controller: _portalController,
+      interactive: _tooltipVisible,
       theme: widget.theme,
-      opacity: _opacity,
-      scale: _scale,
+      opacity: _fadeController == null ? kAlwaysDismissedAnimation : _opacity,
+      scale: _fadeController == null ? kAlwaysDismissedAnimation : _scale,
       tooltipFocusScope: _interaction.tooltipFocusScope,
       tooltipBuilder: _buildTooltip,
       makeScrollable: widget.tooltipBuilder != null,
@@ -707,21 +936,57 @@ class _DashronymInlineState extends State<DashronymInline>
       onTooltipEnter: _interaction.handleTooltipEnter,
       onTooltipExit: _interaction.handleTooltipExit,
       onTooltipFocusChange: _interaction.handleTooltipFocusChange,
-      child: result,
+      child: child,
     );
+
+    if (kIsWeb) {
+      // Flutter uses aria-owns for an OverlayPortal. A temporary sibling
+      // keeps the card out of the button's name and drops the ownership
+      // reference on dismissal without replacing the focused button.
+      result = Stack(
+        fit: StackFit.passthrough,
+        children: [
+          _buttonSemantics(context, result, const OrdinalSortKey(0)),
+          if (_portalController.isShowing)
+            Positioned.fill(
+              child: Semantics(
+                container: true,
+                sortKey: const OrdinalSortKey(1),
+                child: portal(
+                  // It must not cover the button for touch exploration.
+                  Semantics(
+                    hitTestBehavior: .transparent,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    } else {
+      result = portal(result);
+    }
 
     result = FocusableActionDetector(
       focusNode: _interaction.triggerFocusNode,
       includeFocusSemantics: false,
-      onFocusChange: _interaction.handleTriggerFocusChange,
+      onFocusChange: (focused) => _interaction.handleTriggerFocusChange(
+        focused,
+        closedWhenCovered: !focused && !_tooltipVisible && _routeLostFocus(),
+      ),
       onShowFocusHighlight: (show) {
         if (show == _showFocusHighlight || !mounted) return;
         setState(() {
           _showFocusHighlight = show;
         });
+        widget.onHighlight?.call(show);
       },
       actions: <Type, Action<Intent>>{
         ..._activateActions,
+        // This action covers both the trigger and its overlay. Only the
+        // default traversal intent should move focus past the stock card.
+        if (!kIsWeb && _tooltipVisible && widget.tooltipBuilder == null)
+          DirectionalFocusIntent: _CardTraversalAction(context, _interaction),
         // Escape itself is handled by the early key handler while a tooltip
         // is visible; this action serves DismissIntent from other shortcuts.
         // Claim it only while there is a tooltip to dismiss, so the intent
@@ -747,6 +1012,20 @@ class _DashronymInlineState extends State<DashronymInline>
       ),
     );
 
+    final sortKey = widget._rangeStart == null
+        ? null
+        : OrdinalSortKey(widget._rangeStart!.toDouble());
+    return kIsWeb
+        ? Semantics(container: true, sortKey: sortKey, child: result)
+        : _buttonSemantics(context, result, sortKey);
+  }
+
+  Widget _buttonSemantics(
+    BuildContext context,
+    Widget child,
+    OrdinalSortKey? sortKey,
+  ) {
+    final strings = DashronymLocalizations.of(context);
     final attributeRange = TextRange(
       start: 0,
       end: widget.acronym.length,
@@ -773,29 +1052,69 @@ class _DashronymInlineState extends State<DashronymInline>
       // Like a button, the trigger is always its own node, so it never merges
       // with neighboring text.
       container: true,
+      sortKey: sortKey,
       button: true,
       expanded: _tooltipVisible,
       // FocusableActionDetector leaves focus out of the tree; this node
       // reports it instead, as Focus would, so a trigger with its own locale
       // still exposes one focusable node.
       focusable: true,
-      focused: _triggerHasPrimaryFocus,
-      // Focus leaves this off on iOS (flutter/flutter#150030).
+      focused: _triggerHasPrimaryFocus && !_deferWebFocus,
+      // Focus leaves this off on iOS (flutter/flutter#150030). A browser
+      // focuses the button as a press begins, and the tap then toggles the
+      // card. Opening it here would make the first press close it again.
       onFocus: defaultTargetPlatform == TargetPlatform.iOS
           ? null
+          : kIsWeb
+          ? _interaction.restoreTriggerFocus
           : _interaction.triggerFocusNode.requestFocus,
       label: attributedLabel == null ? widget.acronym : null,
       attributedLabel: attributedLabel,
       identifier: widget.semanticsIdentifier,
       localeForSubtree: subtreeLocale,
-      hint: _tooltipVisible
+      // Keep the browser's accessible description stable so virtual cursors
+      // can find this same button after activation. Expanded conveys state.
+      hint: kIsWeb
+          ? strings.tooltipLabel(widget.acronym)
+          : _tooltipVisible
           ? strings.semanticsHintHide(widget.acronym)
           : strings.semanticsHintShow(widget.acronym),
       onTap: _toggle,
       onExpand: _tooltipVisible ? null : _show,
       onCollapse: _tooltipVisible ? _hide : null,
-      child: result,
+      child: child,
     );
+  }
+}
+
+/// Search from the term for vertical traversal. For horizontal movement,
+/// preserve the action above the trigger, including its key handling policy.
+class _CardTraversalAction extends Action<DirectionalFocusIntent> {
+  _CardTraversalAction(this._context, this._interaction);
+
+  final BuildContext _context;
+  final DashronymTooltipInteraction _interaction;
+
+  static bool _vertical(DirectionalFocusIntent intent) =>
+      intent.direction == TraversalDirection.up ||
+      intent.direction == TraversalDirection.down;
+
+  Action<DirectionalFocusIntent>? get _parent =>
+      Actions.maybeFind<DirectionalFocusIntent>(_context);
+
+  @override
+  bool isEnabled(DirectionalFocusIntent intent) =>
+      _vertical(intent) || (_parent?.isEnabled(intent) ?? false);
+
+  @override
+  bool consumesKey(DirectionalFocusIntent intent) =>
+      _vertical(intent) || (_parent?.consumesKey(intent) ?? false);
+
+  @override
+  Object? invoke(DirectionalFocusIntent intent) {
+    if (!_vertical(intent)) return Actions.maybeInvoke(_context, intent);
+    _interaction.moveOnFromTrigger(intent.direction);
+    return null;
   }
 }
 

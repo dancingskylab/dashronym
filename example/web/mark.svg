@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="140" viewBox="0 0 128 140" role="img">
+<title>Dashronym</title>
+<defs>
+  <linearGradient id="d" x2=".85" y2="1">
+    <stop stop-color="#B5A1FF"/><stop offset=".53" stop-color="#8378FC"/>
+    <stop offset="1" stop-color="#5D57E2"/>
+  </linearGradient>
+</defs>
+<path d="M12 20Q12 9 23 9H66A51 51 0 0 1 66 111H23Q12 111 12 100Z" fill="url(#d)"/>
+<path d="M39 41Q39 34 46 34H66A25 25 0 0 1 66 84H56L42 94Q39 96 39 92Z" fill="#111539"/>
+<path d="M52 59H72" stroke="#71F4D0" stroke-width="10" stroke-linecap="round"/>
+<path d="M17 124H29M45 124H57M73 124H85" stroke="#71F4D0" stroke-width="10" stroke-linecap="round"/>
+</svg>

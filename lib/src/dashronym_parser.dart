@@ -7,29 +7,7 @@ import 'dashronym_config.dart';
 import 'dashronym_theme.dart';
 import 'dashronym_registry.dart';
 
-/// Maps [DashronymToken]s produced by [DashronymParserCore] into [InlineSpan]s
-/// with embedded acronym tooltip widgets.
-///
-/// This adapter is responsible for presentation concerns only – it creates
-/// [TextSpan]s for plain text and [WidgetSpan]s that wrap [DashronymInline] for
-/// matched acronyms.
-///
-/// Example:
-/// ```dart
-/// final registry = DashronymRegistry({
-///   'SDK': 'Software Development Kit',
-///   'API': 'Application Programming Interface',
-/// });
-///
-/// final spans = DashronymParser(
-///   registry: registry,
-///   config: const DashronymConfig(),
-///   theme: const DashronymTheme(),
-///   baseStyle: const TextStyle(fontSize: 14),
-/// ).parseToSpans('Install the (SDK) to access the API.');
-///
-/// final widget = Text.rich(TextSpan(children: spans));
-/// ```
+/// Converts tokens to text runs, retaining the disclosure for each term.
 class DashronymParser({
   /// Dictionary of acronyms and their descriptions used for matching.
   required final DashronymRegistry registry,
@@ -46,62 +24,122 @@ class DashronymParser({
 
   /// Optional builder for a custom tooltip widget.
   final DashronymTooltipBuilder? tooltipBuilder,
+
+  /// Whether a paragraph label replaces non-interactive prose in speech.
+  final bool suppressProse = false,
 }) {
-  /// Creates a parser that converts matched acronyms into inline tooltip widgets.
+  /// Creates a parser that converts matched acronyms into text spans.
   this;
 
-  final DashronymParserCore _core = DashronymParserCore(
+  late final DashronymParserCore _core = DashronymParserCore(
     registry: registry,
     config: config,
   );
 
-  /// Converts [input] into a sequence of [InlineSpan]s with glossary tooltips.
+  /// Converts [input] into a sequence of [InlineSpan]s with glossary terms.
   ///
   /// * Delegates tokenization to [DashronymParserCore].
   /// * Renders [DashronymTextToken]s as [TextSpan]s.
-  /// * Renders [DashronymMatchToken]s as [WidgetSpan]s that host [DashronymInline].
-  List<InlineSpan> parseToSpans(
+  /// * Renders [DashronymMatchToken]s as [DashronymAcronymSpan]s.
+  ///
+  /// Keep [source] intact if there is no match or if splitting it would
+  /// leave its recognizer without a spoken or tappable label. Otherwise
+  /// preserve its gestures on the remaining prose.
+  List<TextSpan> parseToSpans(
     String input, {
+    TextSpan? source,
+    String? paragraph,
+    int offset = 0,
+    TextStyle? textStyle,
     Locale? locale,
     bool? spellOut,
     String? semanticsIdentifier,
   }) {
-    final tokens = _core.parse(input);
-    final spans = <InlineSpan>[];
+    final tokens = _core.parse(input, paragraph: paragraph, offset: offset);
+    final hasRecognizer = source?.recognizer != null;
+    if (source != null &&
+        ((tokens.length == 1 && tokens.first is DashronymTextToken) ||
+            (hasRecognizer && !tokens.any(_hasProse)))) {
+      return [source];
+    }
+    final spans = <TextSpan>[];
     var remainingSemanticsIdentifier = semanticsIdentifier;
 
     for (final token in tokens) {
-      final tokenSemanticsIdentifier = remainingSemanticsIdentifier;
-      remainingSemanticsIdentifier = null;
+      // The paragraph skips whitespace and any prose replaced by its label.
+      // Spend the source span's identifier only on its first spoken run.
+      String? tokenSemanticsIdentifier;
+      if (remainingSemanticsIdentifier != null &&
+          (token is DashronymMatchToken ||
+              ((hasRecognizer || !suppressProse) && _hasProse(token)))) {
+        tokenSemanticsIdentifier = remainingSemanticsIdentifier;
+        remainingSemanticsIdentifier = null;
+      }
       spans.add(
         switch (token) {
           DashronymTextToken(:final text) => TextSpan(
             text: text,
+            recognizer: source?.recognizer,
+            mouseCursor: source?.mouseCursor,
+            onEnter: source?.onEnter,
+            onExit: source?.onExit,
             locale: locale,
             spellOut: spellOut,
             semanticsIdentifier: tokenSemanticsIdentifier,
           ),
-          DashronymMatchToken(:final acronym, :final description) => WidgetSpan(
-            alignment: .baseline,
-            baseline: .alphabetic,
-            child: DashronymInline(
-              acronym: acronym,
-              description: description,
-              theme: theme,
-              textStyle: baseStyle,
-              tooltipBuilder: tooltipBuilder,
-              // RichText scales WidgetSpan children at the render-object
-              // boundary. Scaling this Text again would square the factor.
-              textScaler: TextScaler.noScaling,
-              locale: locale,
-              spellOut: spellOut,
-              semanticsIdentifier: tokenSemanticsIdentifier,
+          DashronymMatchToken(:final acronym, :final description) =>
+            DashronymAcronymSpan(
+              DashronymInline(
+                acronym: acronym,
+                description: description,
+                theme: theme,
+                textStyle: textStyle ?? baseStyle,
+                tooltipBuilder: tooltipBuilder,
+                locale: locale,
+                spellOut: spellOut,
+                semanticsIdentifier: tokenSemanticsIdentifier,
+              ),
             ),
-          ),
         },
       );
     }
 
-    return List<InlineSpan>.unmodifiableOf(spans);
+    return List<TextSpan>.unmodifiableOf(spans);
+  }
+
+  static bool _hasProse(DashronymToken token) =>
+      token is DashronymTextToken && token.text.trim().isNotEmpty;
+}
+
+/// Real characters participate in shaping, line breaking and selection.
+/// The range control handles focus, dismissal and the spoken button label.
+class DashronymAcronymSpan extends TextSpan {
+  /// Captures the style and control for a registry match.
+  DashronymAcronymSpan(this.trigger, {TextStyle? style})
+    : super(
+        text: trigger.acronym,
+        style: style ?? trigger.triggerStyle(),
+        locale: trigger.locale,
+        spellOut: trigger.spellOut,
+      );
+
+  /// The interactive control for this match.
+  final DashronymInline trigger;
+
+  @override
+  void computeSemanticsInformation(
+    List<InlineSpanSemanticsInformation> collector, {
+    Locale? inheritedLocale,
+    bool inheritedSpellOut = false,
+  }) {
+    // Keep prose on either side separate when Flutter combines text runs.
+    // The control already owns the term's label and any authored identifier.
+    collector.add(
+      InlineSpanSemanticsInformation(
+        text!,
+        semanticsLabel: '',
+        semanticsIdentifier: '',
+      ),
+    );
   }
 }

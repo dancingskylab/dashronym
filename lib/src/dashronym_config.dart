@@ -130,7 +130,7 @@ class DashronymConfig {
     }
 
     for (final pair in _acceptMarkers) {
-      if (pair.runes.length != 2) {
+      if (!_isMarkerPair(pair)) {
         throw ArgumentError.value(
           pair,
           'acceptMarkers',
@@ -138,6 +138,16 @@ class DashronymConfig {
         );
       }
     }
+  }
+
+  static bool _isMarkerPair(String pair) {
+    var count = 0;
+    for (final rune in pair.runes) {
+      // Dart emits unpaired UTF-16 surrogates as individual runes.
+      if (count == 2 || (rune >= 0xd800 && rune <= 0xdfff)) return false;
+      count++;
+    }
+    return count == 2;
   }
 
   /// Returns a validated copy with selected values replaced.

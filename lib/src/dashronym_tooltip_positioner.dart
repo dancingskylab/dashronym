@@ -134,7 +134,10 @@ class DashronymTooltipPositioner {
     final fitsBelow = desiredBelow + tooltipSize.height <= safeBottomLimit;
     final desiredAbove =
         anchorTopLeft.dy - tooltipSize.height - theme.tooltipOffset.dy;
-    final fitsAbove = desiredAbove >= safeTop;
+    // The keyboard can cover the anchor while a field in the card has focus.
+    final fitsAbove =
+        desiredAbove >= safeTop &&
+        desiredAbove + tooltipSize.height <= safeBottomLimit;
 
     if (safeBottomLimit <= safeTop) {
       top = safeTop;

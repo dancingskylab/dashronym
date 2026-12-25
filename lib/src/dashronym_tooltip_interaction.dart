@@ -21,7 +21,9 @@ class DashronymTooltipInteraction {
     required this._isAlive,
     required this._hoverShowDelay,
     required this._hoverHideDelay,
-  });
+  }) {
+    tooltipFocusScope.addListener(_handleCardFocus);
+  }
 
   final VoidCallback _showTooltip;
   final DashronymTooltipHideCallback _hideTooltip;
@@ -34,14 +36,26 @@ class DashronymTooltipInteraction {
 
   /// Focus scope shared by controls inside the tooltip.
   ///
-  /// [TraversalEdgeBehavior.parentScope] lets Tab/Shift+Tab escape to the
-  /// next sibling trigger once traversal runs out of tooltip controls,
+  /// [TraversalEdgeBehavior.parentScope] lets Tab/Shift+Tab and the arrow
+  /// keys escape to the page once traversal runs out of tooltip controls,
   /// instead of looping forever inside a scope that may hold only one
-  /// focusable control (the close button).
-  final FocusScopeNode tooltipFocusScope = FocusScopeNode(
+  /// focusable control (the close button). A card without controls is no
+  /// stop at all.
+  final FocusScopeNode tooltipFocusScope = _CardFocusScope(
     debugLabel: 'DashronymTooltip',
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
   );
+
+  // A control that removes itself leaves focus on the card's own scope,
+  // where Tab and Shift+Tab find nothing. Give it back to the term, which
+  // keeps the card open and moves on from there.
+  void _handleCardFocus() {
+    if (tooltipFocusScope.hasPrimaryFocus &&
+        tooltipFocusScope.traversalDescendants.isEmpty) {
+      restoreTriggerFocus();
+    }
+  }
 
   Duration _hoverShowDelay;
   Duration _hoverHideDelay;
@@ -49,7 +63,9 @@ class DashronymTooltipInteraction {
   Timer? _hoverHideTimer;
   bool _hoveringTrigger = false;
   bool _hoveringTooltip = false;
+  bool _tooltipHadFocus = false;
   bool _suppressFocusShow = false;
+  bool _closedWhenCovered = false;
   bool _disposed = false;
 
   /// Updates hover timing after a theme change.
@@ -65,6 +81,24 @@ class DashronymTooltipInteraction {
   void cancelPending() {
     _hoverShowTimer?.cancel();
     _hoverHideTimer?.cancel();
+  }
+
+  /// Stops waiting for pointer exits when the theme disables hover.
+  void disableHover() {
+    final dismiss =
+        _hoveringTrigger ||
+        _hoveringTooltip ||
+        (_hoverHideTimer?.isActive ?? false);
+    cancelPending();
+    _hoveringTrigger = false;
+    _hoveringTooltip = false;
+    if (dismiss) _handleFocusLoss();
+  }
+
+  /// Removed controls may receive neither a pointer exit nor a focus change.
+  void handleTooltipRemoved() {
+    _hoveringTooltip = false;
+    _tooltipHadFocus = false;
   }
 
   /// Handles a pointer entering the trigger.
@@ -114,24 +148,55 @@ class DashronymTooltipInteraction {
   }
 
   /// Handles focus changes on the inline trigger.
-  void handleTriggerFocusChange(bool focused) {
+  void handleTriggerFocusChange(
+    bool focused, {
+    required bool closedWhenCovered,
+  }) {
     if (focused) {
       _hoverHideTimer?.cancel();
-      if (!_suppressFocusShow) {
+      final restored = _closedWhenCovered;
+      _closedWhenCovered = false;
+      if (!_suppressFocusShow && !restored) {
         _showTooltip();
       }
     } else {
+      // A route can restore focus to an already dismissed term. A deliberate
+      // return from another focus scope on the same page should still open it.
+      _closedWhenCovered = closedWhenCovered;
       _handleFocusLoss();
     }
   }
 
   /// Handles focus changes within the tooltip surface.
   void handleTooltipFocusChange(bool focused) {
+    // Re-enabling traversal on a reused scope can report false even though
+    // it never took focus. A screen reader can open a card without moving
+    // keyboard focus, so dismiss only on an actual focus transition.
+    if (_disposed || focused == _tooltipHadFocus) return;
+    _tooltipHadFocus = focused;
     if (focused) {
       _hoverHideTimer?.cancel();
     } else {
       _handleFocusLoss();
     }
+  }
+
+  /// Moves focus on from the trigger in [direction], past its card.
+  ///
+  /// The card sits beside its term and covers what comes next. Searching
+  /// from the term or the close button would stop at the card. Focus stays
+  /// where it was if nothing lies in that direction.
+  void moveOnFromTrigger(TraversalDirection direction) {
+    final card = tooltipFocusScope as _CardFocusScope;
+    final focused = FocusManager.instance.primaryFocus;
+    card._passedOver = true;
+    try {
+      triggerFocusNode.requestFocus();
+      if (triggerFocusNode.focusInDirection(direction)) return;
+    } finally {
+      card._passedOver = false;
+    }
+    focused?.requestFocus();
   }
 
   /// Restores focus to the trigger without reopening the tooltip.
@@ -182,4 +247,24 @@ class DashronymTooltipInteraction {
     triggerFocusNode.dispose();
     tooltipFocusScope.dispose();
   }
+}
+
+/// Flutter would move focus into an empty scope and keep it there, so a
+/// card without controls must not be a stop for Tab or Shift+Tab.
+class _CardFocusScope extends FocusScopeNode {
+  _CardFocusScope({
+    super.debugLabel,
+    super.traversalEdgeBehavior,
+    super.directionalTraversalEdgeBehavior,
+  });
+
+  // Set while focus moves on from the term, so the search skips the card.
+  bool _passedOver = false;
+
+  @override
+  bool get descendantsAreTraversable =>
+      !_passedOver && super.descendantsAreTraversable;
+
+  @override
+  bool get skipTraversal => super.skipTraversal || traversalDescendants.isEmpty;
 }

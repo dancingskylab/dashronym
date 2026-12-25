@@ -19,7 +19,7 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(TestWidgetsApp(home: build()));
-      await tester.tap(find.textContaining('SDK').first);
+      await tester.tap(find.bySemanticsLabel('SDK'));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);

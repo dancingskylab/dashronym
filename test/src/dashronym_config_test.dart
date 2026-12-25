@@ -65,6 +65,27 @@ void main() {
     );
   });
 
+  test('both delimiters must be Unicode scalar values', () {
+    for (final pair in const [
+      '\uD83D)',
+      '\uDC22)',
+      '(\uD83D',
+      '(\uDC22',
+      '🐢\uD83D',
+      '\uDC22🐢',
+      '🐢',
+    ]) {
+      expect(
+        () => DashronymConfig.withMarkers(acceptMarkers: [pair]),
+        throwsArgumentError,
+        reason: 'UTF-16 units ${pair.codeUnits}',
+      );
+    }
+    const markers = ['🐢)', '(🐢', '🐢🔸'];
+    final config = DashronymConfig.withMarkers(acceptMarkers: markers);
+    expect(config.acceptMarkers, markers);
+  });
+
   test('accepts at most maxAcceptedMarkerPairs', () {
     List<String> markers(int count) => List.generate(
       count,

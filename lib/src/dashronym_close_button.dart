@@ -24,11 +24,19 @@ class DashronymCloseButton extends StatefulWidget {
     required this.tooltip,
     required this.onPressed,
     required this.palette,
+    this.label,
+    this.onFocusChange,
     this.icon,
   });
 
   /// Tooltip text, also exposed to assistive technology.
   final String tooltip;
+
+  /// An explicit name for platforms that ignore the tooltip.
+  final String? label;
+
+  /// Reports actual focus changes independently of the visual focus ring.
+  final ValueChanged<bool>? onFocusChange;
 
   /// Called when the button is activated.
   final VoidCallback onPressed;
@@ -92,6 +100,7 @@ class _DashronymCloseButtonState extends State<DashronymCloseButton> {
       container: true,
       button: true,
       enabled: true,
+      label: widget.label,
       child: RawTooltip(
         semanticsTooltip: widget.tooltip,
         ignorePointer: true,
@@ -108,6 +117,7 @@ class _DashronymCloseButtonState extends State<DashronymCloseButton> {
         ),
         child: FocusableActionDetector(
           actions: _actions,
+          onFocusChange: widget.onFocusChange,
           mouseCursor: WidgetStateMouseCursor.adaptiveClickable,
           onShowFocusHighlight: (value) => setState(() => _focused = value),
           onShowHoverHighlight: (value) => setState(() => _hovered = value),

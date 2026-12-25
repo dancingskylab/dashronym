@@ -40,13 +40,16 @@ class DashronymLocalizations {
   String tooltipMessage(String acronym, String description) =>
       'Show definition for $acronym.\n$description';
 
-  /// The semantics hint read before showing the tooltip.
+  /// The native semantics hint before showing the tooltip.
+  ///
+  /// Describe the action so the reader can supply the appropriate gesture
+  /// or keyboard shortcut for the user's input device.
   String semanticsHintShow(String acronym) =>
-      'Double tap to show definition for $acronym.';
+      'Shows the definition for $acronym.';
 
-  /// The semantics hint read while the tooltip is visible.
+  /// The native semantics hint while the tooltip is visible.
   String semanticsHintHide(String acronym) =>
-      'Double tap to hide definition for $acronym.';
+      'Hides the definition for $acronym.';
 
   /// The base explicit-announcement phrase for a visible tooltip.
   ///
@@ -78,13 +81,16 @@ class DashronymLocalizations {
   /// The tooltip text used on the close button.
   String closeButtonTooltip(String acronym) => 'Hide definition for $acronym';
 
-  /// A semantics label available to custom close buttons.
+  /// The accessible name of the stock close button on native macOS and Linux.
   ///
-  /// The stock close button uses [closeButtonTooltip], which Flutter also
-  /// exposes to assistive technology.
+  /// Other platforms use [closeButtonTooltip]. Custom controls can also
+  /// use this label.
   String closeButtonLabel(String acronym) => 'Close definition for $acronym';
 
   /// The semantics label applied to the tooltip card container.
+  ///
+  /// On the web this also provides a stable hint for the term button.
+  /// Its expanded state tells the reader whether the card is open.
   String tooltipLabel(String acronym) => 'Definition for $acronym';
 }
 
