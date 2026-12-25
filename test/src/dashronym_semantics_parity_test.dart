@@ -7,6 +7,7 @@ import 'dart:ui' show PointerDeviceKind, SemanticsAction, Tristate;
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym/src/dashronym_inline.dart';
 import 'package:dashronym/src/dashronym_tooltip_card.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import 'support/dashronym_test_host.dart';
@@ -68,14 +69,20 @@ void main() {
     var trigger = tester.getSemantics(find.bySemanticsLabel('SDK').first);
     expect(trigger.flagsCollection.isButton, isTrue);
     expect(trigger.flagsCollection.isExpanded, Tristate.isFalse);
-    expect(trigger.hint, 'Double tap to show definition for SDK.');
+    expect(
+      trigger.hint,
+      kIsWeb ? 'Definition for SDK' : 'Shows the definition for SDK.',
+    );
     expect(trigger.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
 
     await _openByTap(tester);
 
     trigger = tester.getSemantics(find.bySemanticsLabel('SDK').first);
     expect(trigger.flagsCollection.isExpanded, Tristate.isTrue);
-    expect(trigger.hint, 'Double tap to hide definition for SDK.');
+    expect(
+      trigger.hint,
+      kIsWeb ? 'Definition for SDK' : 'Hides the definition for SDK.',
+    );
     semantics.dispose();
   });
 

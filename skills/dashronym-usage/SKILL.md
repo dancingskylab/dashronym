@@ -7,13 +7,18 @@ description: Add accessible acronym definitions to Flutter text with the dashron
 
 Dashronym turns registered acronyms in Flutter text into keyboard- and
 screen-reader-accessible buttons that open a definition card. It depends only
-on Flutter's widgets library, so it works in any app.
+on the Flutter SDK, so it works in any Flutter app.
 
 ## Pick the version
 
-- Flutter 3.50 or later: `dashronym: ^0.3.0`.
-- Older Flutter: `dashronym: ^0.2.1`. Its theme APIs differ; see the package's
-  MIGRATION.md before mixing advice between versions.
+Check `flutter --version` and `flutter pub outdated`. On Flutter 3.50 or later
+with Dart 3.14 or later, use `dashronym: ^0.3.0`. Update older constraints
+explicitly because `^0.2.1` excludes `0.3.0`. For apps testing the
+`1.0.0-rc.1` checkout, the Dart code compiles unchanged. Label text inside
+controls as shown below, and follow MIGRATION.md for the local override.
+A `^0.3.0` constraint excludes 1.0.
+If the app must stay on Flutter 3.38.1 through 3.49 with Dart 3.10 or later,
+use `dashronym: ^0.2.1`.
 
 Import only `package:dashronym/dashronym.dart`. Never import from `src/`.
 
@@ -41,6 +46,36 @@ final acronyms = DashronymRegistry({
 Registered uppercase acronyms of 2 to 10 ASCII letters match as bare words by
 default. `(SDK)`, `'SDK'` and `"SDK"` match too. To require markers, pass
 `config: const DashronymConfig(enableBareAcronyms: false)`.
+To keep punctuation in prose such as `Software Development Kit (SDK)`, use
+`config: DashronymConfig.withMarkers(acceptMarkers: const [])`. Keep a term
+and its markers in one span. In 1.0.0-rc.1, changing style inside a word
+doesn't create a word boundary.
+
+Bare terms also match right beside letters of another script, as in
+`このSDKを`. In 1.0.0-rc.1 a digit of any script or a subscript next to a bare
+term keeps the word whole, as in `SDK２`. Write `(SDK)２` to match it.
+
+In 1.0.0-rc.1 a link made entirely of terms keeps its original text and
+action. Use separate spans for a link and a glossary trigger if you want
+both. A paragraph semantics label replaces non-interactive prose labels.
+
+In 1.0.0-rc.1 common buttons, list tiles, fields and headings take their
+name from the sentence, including the terms. Use `semanticsLabel` for a
+custom name. Check reading order in rows that combine several labels.
+
+```dart
+ListTile(
+  title: DashronymText(
+    'Install the SDK',
+    registry: acronyms,
+    semanticsLabel: 'Open the SDK installation guide',
+  ),
+  onTap: openGuide,
+)
+```
+
+Don't put terms in controls that merge their content, such as
+`CheckboxListTile`. Activating the row toggles the control, not the term.
 
 ## Theme
 
@@ -80,10 +115,17 @@ and dismissal. The builder must:
 
 ## Test apps that use dashronym
 
-- Open a card: `await tester.tap(find.text('SDK'))`, then `pumpAndSettle`.
+- Open a card with `await tester.tap(find.bySemanticsLabel('SDK'))`, then
+  `pumpAndSettle`. The trigger shares the paragraph's text layout, so avoid
+  relying on a separate `Text` widget for each term.
 - Find the open card: `find.bySemanticsLabel('Definition for SDK')`.
 - Find its close button: `find.byTooltip('Hide definition for SDK')`.
 - The acronym is one semantics node: a focusable button labeled `SDK` with an
   expanded state, and an expand or collapse action that matches it.
+- Find the prose around a term with `find.semantics.byLabel(RegExp('Install'))`.
+- For text inside a button, check
+  `await expectLater(tester, meetsGuideline(labeledTapTargetGuideline))`.
 - Keyboard: Tab focuses an acronym and opens its card, the next Tab reaches the
   close button, and Escape closes the card.
+- With a long stock definition in 1.0.0-rc.1, test Page Down from both the
+  term and Close. The definition should move while the article stays still.

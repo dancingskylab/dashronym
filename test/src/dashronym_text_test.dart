@@ -1,5 +1,6 @@
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym/src/dashronym_inline.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/widgets.dart';
 
 import 'support/dashronym_test_host.dart';
@@ -7,7 +8,7 @@ import 'support/dashronym_test_host.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('DashronymText renders widget spans with provided text scaler', (
+  testWidgets('DashronymText keeps the text scaler and the original letters', (
     tester,
   ) async {
     final widget = DashronymText(
@@ -24,7 +25,175 @@ void main() {
     final span = richText.text as TextSpan;
 
     expect(richText.textScaler, const TextScaler.linear(1.5));
-    expect(span.children?.whereType<WidgetSpan>().length, 1);
+    expect(
+      span.toPlainText(includeSemanticsLabels: false),
+      'Our SDK is stable.',
+    );
+    expect(span.children?.whereType<WidgetSpan>(), isEmpty);
+  });
+
+  testWidgets(
+    'only changed controls rebuild and an open definition stays current',
+    (tester) async {
+      Future<void> render({
+        String description = 'Kit',
+        String identifier = 'sdk',
+        DashronymTooltipBuilder? builder,
+      }) async {
+        await tester.pumpWidget(
+          testHost(
+            Center(
+              child: DashronymText.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(text: 'SDK', semanticsIdentifier: identifier),
+                    const TextSpan(text: ' and API'),
+                  ],
+                ),
+                registry: DashronymRegistry({
+                  'SDK': description,
+                  'API': 'Interface',
+                }),
+                tooltipBuilder: builder,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      List<DashronymInline> controls() => tester
+          .widgetList<DashronymInline>(find.byType(DashronymInline))
+          .toList();
+
+      await render();
+      final initial = controls();
+      await tester.tap(find.bySemanticsLabel('SDK'));
+      await tester.pumpAndSettle();
+      await render();
+      expect(controls().first, same(initial.first));
+      expect(find.text('Kit'), findsOneWidget);
+
+      await render(description: 'Updated');
+      expect(controls().last, same(initial.last));
+      expect(find.text('Updated'), findsOneWidget);
+      await render(description: 'Updated', identifier: 'new-sdk');
+      expect(find.bySemanticsIdentifier('new-sdk'), findsOneWidget);
+      expect(find.bySemanticsIdentifier('sdk'), findsNothing);
+      var prefix = 'Custom';
+      Widget card(BuildContext context, DashronymTooltipDetails details) =>
+          Text('$prefix ${details.description}');
+      await render(
+        description: 'Updated',
+        identifier: 'new-sdk',
+        builder: card,
+      );
+      expect(find.text('Custom Updated'), findsOneWidget);
+      prefix = 'Revised';
+      await render(
+        description: 'Updated',
+        identifier: 'new-sdk',
+        builder: card,
+      );
+      expect(find.text('Revised Updated'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a large registry edit rebuilds only the affected term occurrences',
+    (tester) async {
+      final definitions = {
+        for (var i = 0; i < 10000; i++) 'T$i': 'Definition $i',
+      };
+      // Each of 50 terms appears twice in separate spans.
+      final paragraph = DashronymText.rich(
+        TextSpan(
+          children: [
+            for (var i = 0; i < 100; i++) TextSpan(text: '(T${i % 50}) '),
+          ],
+        ),
+      );
+      Future<void> render() => tester.pumpWidget(
+        testHost(
+          DashronymScope(
+            registry: DashronymRegistry(definitions),
+            child: paragraph,
+          ),
+        ),
+      );
+
+      await render();
+      expect(find.byType(DashronymInline), findsNWidgets(100));
+
+      final rebuilt = <String>[];
+      final previous = debugOnRebuildDirtyWidget;
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (element.widget case DashronymInline(:final acronym)) {
+          rebuilt.add(acronym);
+        }
+      };
+
+      definitions['T9999'] = 'Outside this paragraph';
+      await render();
+      expect(rebuilt, isEmpty);
+
+      definitions['T42'] = 'Revised';
+      await render();
+      expect(rebuilt, ['T42', 'T42']);
+    },
+  );
+
+  testWidgets('a term follows its letters when an image loads in a fixed box', (
+    tester,
+  ) async {
+    final imageWidth = ValueNotifier<double>(20);
+    addTearDown(imageWidth.dispose);
+    await tester.pumpWidget(
+      testHost(
+        Center(
+          // Grid tiles, pages and fixed-height rows size their text like this.
+          child: SizedBox(
+            width: 400,
+            height: 80,
+            child: DashronymText.rich(
+              TextSpan(
+                children: [
+                  WidgetSpan(
+                    child: ValueListenableBuilder(
+                      valueListenable: imageWidth,
+                      builder: (_, width, _) =>
+                          SizedBox(width: width, height: 9),
+                    ),
+                  ),
+                  const TextSpan(text: ' The SDK'),
+                ],
+              ),
+              registry: DashronymRegistry({'SDK': 'Kit'}),
+            ),
+          ),
+        ),
+      ),
+    );
+    imageWidth.value = 200;
+    await tester.pumpAndSettle();
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byType(RichText).first,
+    );
+    final letters = paragraph
+        .getBoxesForSelection(
+          const TextSelection(baseOffset: 6, extentOffset: 9),
+        )
+        .single
+        .toRect()
+        .shift(paragraph.localToGlobal(Offset.zero));
+    final target = tester.getRect(find.byType(DashronymInline));
+    expect(target.left, moreOrLessEquals(letters.left));
+    expect(target.right, moreOrLessEquals(letters.right));
+    await tester.tapAt(letters.center);
+    await tester.pumpAndSettle();
+    expect(find.text('Kit'), findsOneWidget);
   });
 
   testWidgets('standalone DashronymText coordinates its tooltips', (
@@ -46,15 +215,11 @@ void main() {
       ),
     );
 
-    tester.semantics.tap(
-      find.semantics.byHint('Double tap to show definition for SDK.'),
-    );
+    tester.semantics.tap(find.semantics.byLabel('SDK'));
     await tester.pumpAndSettle();
     expect(find.text('Software Development Kit'), findsOneWidget);
 
-    tester.semantics.tap(
-      find.semantics.byHint('Double tap to show definition for API.'),
-    );
+    tester.semantics.tap(find.semantics.byLabel('API'));
     await tester.pumpAndSettle();
     expect(find.text('Software Development Kit'), findsNothing);
     expect(find.text('Application Programming Interface'), findsOneWidget);
@@ -125,7 +290,7 @@ void main() {
     expect(richText.text.style?.fontSize, 18);
   });
 
-  testWidgets('WidgetSpan trigger is rendered with exactly one scale pass', (
+  testWidgets('term text and card each scale once', (
     tester,
   ) async {
     const referenceKey = ValueKey('reference');
@@ -182,21 +347,13 @@ void main() {
       ),
     );
 
-    final mainRichText = tester
-        .widgetList<RichText>(find.byType(RichText))
-        .firstWhere(
-          (widget) =>
-              widget.text.toPlainText(includePlaceholders: true) == '\uFFFC',
-        );
-    final mainRichTextFinder = find.byWidget(mainRichText);
-    final triggerTextFinder = find.descendant(
-      of: find.byType(DashronymInline),
-      matching: find.text('SDK'),
+    final mainRichTextFinder = find.descendant(
+      of: find.byType(DashronymText),
+      matching: find.byType(RichText),
     );
-
-    expect(
-      tester.widget<Text>(triggerTextFinder).textScaler,
-      TextScaler.noScaling,
+    final triggerTextFinder = find.descendant(
+      of: find.byType(DashronymText),
+      matching: find.bySemanticsLabel('SDK'),
     );
     expect(
       tester.getRect(triggerTextFinder).height,
@@ -228,7 +385,7 @@ void main() {
   });
 
   testWidgets(
-    'WidgetSpan keeps explicit direction and locale while tooltip keeps scaler',
+    'Mixed text keeps explicit direction, locale and scaler',
     (tester) async {
       await tester.pumpWidget(
         TestWidgetsApp(
@@ -259,10 +416,10 @@ void main() {
       expect(richText.textDirection, TextDirection.rtl);
       expect(richText.locale, const Locale('ar'));
 
-      final inlineText = find.text('SDK');
+      final inlineText = find.byType(DashronymInline);
       final inlineContext = tester.element(inlineText);
-      final inlineWidget = tester.widget<Text>(inlineText);
-      expect(inlineWidget.textScaler, TextScaler.noScaling);
+      final inlineWidget = tester.widget<DashronymInline>(inlineText);
+      expect(richText.text.toPlainText(), 'Our SDK');
       expect(inlineWidget.locale, const Locale('ar'));
       expect(
         MediaQuery.textScalerOf(inlineContext),
@@ -426,7 +583,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('scoped-text')),
-          matching: find.text('API'),
+          matching: find.bySemanticsLabel('API'),
         ),
       );
       await tester.pumpAndSettle();
@@ -437,7 +594,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('explicit-text')),
-          matching: find.text('API'),
+          matching: find.bySemanticsLabel('API'),
         ),
       );
       await tester.pumpAndSettle();

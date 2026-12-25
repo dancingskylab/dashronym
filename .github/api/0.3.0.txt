@@ -1,0 +1,307 @@
+class DashronymConfig
+  DashronymConfig copyWith({
+    bool? enableBareAcronyms,
+    int? minLen,
+    int? maxLen,
+    Iterable<String>? acceptMarkers,
+  })
+  List<String> get acceptMarkers
+  bool ==(Object other)
+  const DashronymConfig({
+    bool enableBareAcronyms = true,
+    int minLen = 2,
+    int maxLen = 10,
+  })
+  factory DashronymConfig.withMarkers({
+    bool enableBareAcronyms = true,
+    int minLen = 2,
+    int maxLen = 10,
+    required Iterable<String> acceptMarkers,
+  })
+  final bool enableBareAcronyms
+  final int maxLen
+  final int minLen
+  int get hashCode
+  static const List<String> defaultAcceptMarkers = ['()', "''", '""']
+  static const int maxAcceptedMarkerPairs = 16
+  void validate()
+class DashronymLocalizations
+  DashronymLocalizations(Locale locale)
+  String announceTooltipContent(String acronym, String description)
+  String announceTooltipHidden(String acronym)
+  String announceTooltipShown(String acronym)
+  String closeButtonLabel(String acronym)
+  String closeButtonTooltip(String acronym)
+  String semanticsBarrierLabel(String acronym)
+  String semanticsHintHide(String acronym)
+  String semanticsHintShow(String acronym)
+  String tooltipLabel(String acronym)
+  String tooltipMessage(String acronym, String description)
+  final Locale locale
+  static DashronymLocalizations of(BuildContext context)
+  static const List<Locale> supportedLocales = <Locale>[Locale('en')]
+  static const LocalizationsDelegate<DashronymLocalizations> delegate = _DashronymLocalizationsDelegate()
+class DashronymRegistry
+  DashronymRegistry(Map<String, String> entries, {bool caseInsensitive = true})
+  Map<String, String> get entries
+  String? [](String key)
+  String? descriptionOf(String key)
+  bool ==(Object other)
+  bool contains(String key)
+  bool containsKey(String key)
+  bool get isEmpty
+  bool get isNotEmpty
+  factory DashronymRegistry.empty({bool caseInsensitive = true})
+  factory DashronymRegistry.fromMapEntries(Iterable<MapEntry<String, String>> entries, {bool caseInsensitive = true})
+  final bool caseInsensitive
+  int get hashCode
+  int get length
+class DashronymScope extends StatefulWidget
+  State<DashronymScope> createState()
+  const DashronymScope({
+    Key? key,
+    required DashronymRegistry registry,
+    DashronymConfig config = const DashronymConfig(),
+    DashronymTheme? theme,
+    DashronymTooltipBuilder? tooltipBuilder,
+    required Widget child,
+  })
+  final DashronymConfig config
+  final DashronymRegistry registry
+  final DashronymTheme? theme
+  final DashronymTooltipBuilder? tooltipBuilder
+  final Widget child
+  static DashronymScope of(BuildContext context)
+  static DashronymScope? maybeOf(BuildContext context)
+class DashronymText extends StatelessWidget
+  Widget build(BuildContext context)
+  const DashronymText(
+    String text, {
+    Key? key,
+    DashronymRegistry? registry,
+    DashronymConfig? config,
+    DashronymTheme? theme,
+    DashronymTooltipBuilder? tooltipBuilder,
+    TextStyle? style,
+    StrutStyle? strutStyle,
+    TextAlign? textAlign,
+    TextDirection? textDirection,
+    Locale? locale,
+    bool? softWrap,
+    TextOverflow? overflow,
+    TextScaler? textScaler,
+    int? maxLines,
+    String? semanticsLabel,
+    String? semanticsIdentifier,
+    TextWidthBasis? textWidthBasis,
+    TextHeightBehavior? textHeightBehavior,
+    Hyphens? hyphens,
+    Color? selectionColor,
+  })
+  const DashronymText.rich(
+    InlineSpan textSpan, {
+    Key? key,
+    DashronymRegistry? registry,
+    DashronymConfig? config,
+    DashronymTheme? theme,
+    DashronymTooltipBuilder? tooltipBuilder,
+    TextStyle? style,
+    StrutStyle? strutStyle,
+    TextAlign? textAlign,
+    TextDirection? textDirection,
+    Locale? locale,
+    bool? softWrap,
+    TextOverflow? overflow,
+    TextScaler? textScaler,
+    int? maxLines,
+    String? semanticsLabel,
+    String? semanticsIdentifier,
+    TextWidthBasis? textWidthBasis,
+    TextHeightBehavior? textHeightBehavior,
+    Hyphens? hyphens,
+    Color? selectionColor,
+  })
+  final Color? selectionColor
+  final DashronymConfig? config
+  final DashronymRegistry? registry
+  final DashronymTheme? theme
+  final DashronymTooltipBuilder? tooltipBuilder
+  final Hyphens? hyphens
+  final InlineSpan? inlineSpan
+  final Locale? locale
+  final String text
+  final String? semanticsIdentifier
+  final String? semanticsLabel
+  final StrutStyle? strutStyle
+  final TextAlign? textAlign
+  final TextDirection? textDirection
+  final TextHeightBehavior? textHeightBehavior
+  final TextOverflow? overflow
+  final TextScaler? textScaler
+  final TextStyle? style
+  final TextWidthBasis? textWidthBasis
+  final bool? softWrap
+  final int? maxLines
+extension DashronymTextExtension on Text
+  Widget dashronyms({
+    DashronymRegistry? registry,
+    DashronymConfig? config,
+    DashronymTheme? theme,
+    DashronymTooltipBuilder? tooltipBuilder,
+    TextStyle? style,
+    StrutStyle? strutStyle,
+    TextAlign? textAlign,
+    TextDirection? textDirection,
+    Locale? locale,
+    bool? softWrap,
+    TextOverflow? overflow,
+    int? maxLines,
+    String? semanticsLabel,
+    String? semanticsIdentifier,
+    TextWidthBasis? textWidthBasis,
+    TextHeightBehavior? textHeightBehavior,
+    Hyphens? hyphens,
+    TextScaler? textScaler,
+    Color? selectionColor,
+  })
+class DashronymTheme
+  DashronymTheme copyWith({
+    bool? underline,
+    TextDecorationStyle? decorationStyle,
+    double? decorationThickness,
+    bool clearDecorationThickness = false,
+    TextStyle? acronymStyle,
+    bool clearAcronymStyle = false,
+    Color? acronymFocusColor,
+    bool clearAcronymFocusColor = false,
+    double? cardWidth,
+    double? cardElevation,
+    Color? cardColor,
+    bool clearCardColor = false,
+    Color? cardShadowColor,
+    bool clearCardShadowColor = false,
+    BorderSide? cardBorderSide,
+    bool clearCardBorderSide = false,
+    EdgeInsets? cardPadding,
+    Duration? hoverShowDelay,
+    Object? hoverHideDelay = _sentinel,
+    Duration? tooltipFadeDuration,
+    bool? enableHover,
+    double? cardBorderRadius,
+    IconData? cardIcon,
+    bool clearCardIcon = false,
+    IconData? cardCloseIcon,
+    bool clearCardCloseIcon = false,
+    Color? cardIconColor,
+    bool clearCardIconColor = false,
+    TextStyle? cardTitleStyle,
+    bool clearCardTitleStyle = false,
+    TextStyle? cardSubtitleStyle,
+    bool clearCardSubtitleStyle = false,
+    EdgeInsets? cardContentPadding,
+    double? cardMinLeadingWidth,
+    Offset? tooltipOffset,
+    Curve? tooltipFadeInCurve,
+    Curve? tooltipFadeOutCurve,
+    Curve? tooltipScaleInCurve,
+    Curve? tooltipScaleOutCurve,
+    double? tooltipScaleBegin,
+    double? tooltipScaleEnd,
+    double? tooltipMinWidth,
+    bool clearTooltipMinWidth = false,
+    double? tooltipMaxWidth,
+    bool clearTooltipMaxWidth = false,
+  })
+  DashronymTheme lerp(DashronymTheme? other, double t)
+  DashronymTheme merge(DashronymTheme? other)
+  bool ==(Object other)
+  const DashronymTheme({
+    bool underline = true,
+    TextDecorationStyle decorationStyle = TextDecorationStyle.dotted,
+    double? decorationThickness,
+    TextStyle? acronymStyle,
+    Color? acronymFocusColor,
+    double cardWidth = 320,
+    double cardElevation = 8,
+    Color? cardColor,
+    Color? cardShadowColor,
+    BorderSide? cardBorderSide,
+    EdgeInsets cardPadding = const EdgeInsets.all(8),
+    Duration hoverShowDelay = const Duration(milliseconds: 250),
+    Duration? hoverHideDelay,
+    Duration tooltipFadeDuration = const Duration(milliseconds: 150),
+    bool enableHover = true,
+    double cardBorderRadius = 12,
+    IconData? cardIcon,
+    IconData? cardCloseIcon,
+    Color? cardIconColor,
+    TextStyle? cardTitleStyle,
+    TextStyle? cardSubtitleStyle,
+    EdgeInsets cardContentPadding = const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    double cardMinLeadingWidth = 24,
+    Offset tooltipOffset = const Offset(0, 6),
+    Curve tooltipFadeInCurve = Curves.easeOut,
+    Curve tooltipFadeOutCurve = Curves.easeIn,
+    Curve tooltipScaleInCurve = Curves.easeOut,
+    Curve tooltipScaleOutCurve = Curves.easeIn,
+    double tooltipScaleBegin = 0.95,
+    double tooltipScaleEnd = 1.0,
+    double? tooltipMinWidth,
+    double? tooltipMaxWidth,
+  })
+  final BorderSide? cardBorderSide
+  final Color? acronymFocusColor
+  final Color? cardColor
+  final Color? cardIconColor
+  final Color? cardShadowColor
+  final Curve tooltipFadeInCurve
+  final Curve tooltipFadeOutCurve
+  final Curve tooltipScaleInCurve
+  final Curve tooltipScaleOutCurve
+  final Duration hoverShowDelay
+  final Duration tooltipFadeDuration
+  final Duration? hoverHideDelay
+  final EdgeInsets cardContentPadding
+  final EdgeInsets cardPadding
+  final IconData? cardCloseIcon
+  final IconData? cardIcon
+  final Offset tooltipOffset
+  final TextDecorationStyle decorationStyle
+  final TextStyle? acronymStyle
+  final TextStyle? cardSubtitleStyle
+  final TextStyle? cardTitleStyle
+  final bool enableHover
+  final bool underline
+  final double cardBorderRadius
+  final double cardElevation
+  final double cardMinLeadingWidth
+  final double cardWidth
+  final double tooltipScaleBegin
+  final double tooltipScaleEnd
+  final double? decorationThickness
+  final double? tooltipMaxWidth
+  final double? tooltipMinWidth
+  int get hashCode
+class DashronymThemeScope extends InheritedTheme
+  Widget wrap(BuildContext context, Widget child)
+  bool updateShouldNotify(DashronymThemeScope oldWidget)
+  const DashronymThemeScope({
+    Key? key,
+    required DashronymTheme data,
+    required Widget child,
+  })
+  final DashronymTheme data
+  static DashronymTheme of(BuildContext context)
+  static DashronymTheme? maybeOf(BuildContext context)
+typedef DashronymTooltipBuilder = Widget Function(BuildContext context, DashronymTooltipDetails details)
+class DashronymTooltipDetails
+  const DashronymTooltipDetails({
+    required String acronym,
+    required String description,
+    required DashronymTheme theme,
+    required VoidCallback hideTooltip,
+  })
+  final DashronymTheme theme
+  final String acronym
+  final String description
+  final VoidCallback hideTooltip

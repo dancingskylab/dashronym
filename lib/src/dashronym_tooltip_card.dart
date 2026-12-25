@@ -6,6 +6,16 @@
 /// layout without bespoke text measurement logic.
 library;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart'
+    show
+        Drag,
+        GestureBinding,
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        VerticalDragGestureRecognizer;
+import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter/widgets.dart';
 
 import 'dashronym_card_palette.dart';
@@ -51,6 +61,12 @@ class const DashronymTooltipCard({
   /// Invoked when the trailing close button is pressed.
   required final VoidCallback onClose,
 
+  /// Reports focus changes on the stock close control on native macOS.
+  final ValueChanged<bool>? onMacCloseFocusChange,
+
+  /// Lets the focused term or close button scroll just the definition.
+  final ScrollController? definitionScrollController,
+
   /// The trigger's resolved text color, used to pick a contrasting surface.
   final Color? textColorHint,
 }) extends StatelessWidget {
@@ -63,6 +79,9 @@ class const DashronymTooltipCard({
   /// title, description and close button keep their room.
   static const double _minWidthForGlyph = 160;
 
+  /// Room for 48 pixels of text, the gap and the 48-pixel close target.
+  static const double _minRowWidth = 112;
+
   /// Minimum row height, matching a two-line Material 3 list tile.
   static const double _minRowHeight = 72;
 
@@ -73,6 +92,11 @@ class const DashronymTooltipCard({
   @override
   Widget build(BuildContext context) {
     final strings = DashronymLocalizations.of(context);
+    // AppKit and Linux ATK leave tooltip-only buttons unnamed. iOS and
+    // browsers already include the tooltip in the accessible name.
+    final nativeMac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+    final nativeLinux =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
     final mq = MediaQuery.maybeOf(context);
     final palette = DashronymCardPalette.resolve(
       context,
@@ -94,6 +118,7 @@ class const DashronymTooltipCard({
           TextStyle(
             color: palette.foreground,
             decoration: TextDecoration.none,
+            overflow: .clip,
           ),
         )
         .merge(theme.cardSubtitleStyle);
@@ -101,67 +126,96 @@ class const DashronymTooltipCard({
         ? DashronymGlyphIcon(DashronymGlyph.info, color: palette.icon)
         : Icon(theme.cardIcon, color: palette.icon, size: 24);
 
-    Widget content = SingleChildScrollView(
+    // Scroll just the text. Centering the close button in a scrollable row
+    // puts it far outside the viewport for long definitions or large type.
+    final definition = SingleChildScrollView(
+      controller: definitionScrollController,
       primary: false,
-      child: Padding(
-        padding: theme.cardPadding,
+      // The card already supplies the full accessible title and value.
+      // Leave scrolling and the close control outside this boundary.
+      child: ExcludeSemantics(
         child: Padding(
-          padding: theme.cardContentPadding,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final showGlyph = constraints.maxWidth >= _minWidthForGlyph;
-              return ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: _minRowHeight),
-                child: Row(
-                  children: [
-                    if (showGlyph) ...[
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minWidth: theme.cardMinLeadingWidth,
-                        ),
-                        child: Center(widthFactor: 1, child: leading),
-                      ),
-                      const SizedBox(width: _gap),
-                    ],
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Column(
-                          mainAxisSize: .min,
-                          crossAxisAlignment: .start,
-                          children: [
-                            Text(
-                              acronym,
-                              style: titleStyle,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: .ellipsis,
-                              textWidthBasis: TextWidthBasis.longestLine,
-                            ),
-                            Text(
-                              description,
-                              style: subtitleStyle,
-                              softWrap: true,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: _gap),
-                    DashronymCloseButton(
-                      tooltip: strings.closeButtonTooltip(acronym),
-                      onPressed: onClose,
-                      palette: palette,
-                      icon: theme.cardCloseIcon,
-                    ),
-                  ],
-                ),
-              );
-            },
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: .min,
+            crossAxisAlignment: .start,
+            children: [
+              Text(
+                acronym,
+                style: titleStyle,
+                maxLines: 1,
+                softWrap: false,
+                overflow: .ellipsis,
+                textWidthBasis: TextWidthBasis.longestLine,
+              ),
+              // Keep the host's typography without its line limit.
+              DefaultTextStyle(style: subtitleStyle, child: Text(description)),
+            ],
           ),
         ),
       ),
     );
+    final close = DashronymCloseButton(
+      tooltip: strings.closeButtonTooltip(acronym),
+      label: nativeMac || nativeLinux
+          ? strings.closeButtonLabel(acronym)
+          : null,
+      onFocusChange: nativeMac ? onMacCloseFocusChange : null,
+      onPressed: onClose,
+      palette: palette,
+      icon: theme.cardCloseIcon,
+    );
+    Widget content = Padding(
+      padding: theme.cardPadding + theme.cardContentPadding,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: _minRowHeight),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            if (width < _minRowWidth) {
+              return Column(
+                mainAxisSize: .min,
+                children: [
+                  Flexible(child: definition),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight,
+                    ),
+                    child: close,
+                  ),
+                ],
+              );
+            }
+            final showGlyph =
+                width >= _minWidthForGlyph &&
+                width >= _minRowWidth + theme.cardMinLeadingWidth + _gap;
+            return Row(
+              children: [
+                if (showGlyph) ...[
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: theme.cardMinLeadingWidth,
+                    ),
+                    child: Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: leading,
+                    ),
+                  ),
+                  const SizedBox(width: _gap),
+                ],
+                Expanded(child: definition),
+                const SizedBox(width: _gap),
+                close,
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (definitionScrollController case final controller?) {
+      content = _ScrollsDefinition(controller: controller, child: content);
+    }
 
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(theme.cardBorderRadius),
@@ -217,6 +271,120 @@ class const DashronymTooltipCard({
       label: strings.tooltipLabel(acronym),
       value: description,
       child: result,
+    );
+  }
+}
+
+/// Sends swipes and wheel steps that begin beside the definition, on the
+/// close button, the icon or the padding, to the definition's scroll view.
+///
+/// Only the definition scrolls, so a tap on the close button still lands
+/// while the text moves. A swipe that begins on the text reaches the scroll
+/// view itself, which wins the gesture first.
+class _ScrollsDefinition extends StatefulWidget {
+  const _ScrollsDefinition({required this.controller, required this.child});
+
+  final ScrollController controller;
+  final Widget child;
+
+  @override
+  State<_ScrollsDefinition> createState() => _ScrollsDefinitionState();
+}
+
+class _ScrollsDefinitionState extends State<_ScrollsDefinition> {
+  Drag? _drag;
+  ScrollHoldController? _hold;
+
+  // Like Scrollable, leave a definition that fits alone.
+  ScrollPosition? get _scrollable {
+    if (!widget.controller.hasClients) return null;
+    final position = widget.controller.position;
+    return position.physics.shouldAcceptUserOffset(position) ? position : null;
+  }
+
+  void _handleDragDown(DragDownDetails details) {
+    _hold = _scrollable?.hold(() => _hold = null);
+  }
+
+  void _handleDragStart(DragStartDetails details) {
+    _drag = _scrollable?.drag(details, () => _drag = null);
+    // A definition that no longer scrolls keeps no hold either.
+    _hold?.cancel();
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) => _drag?.update(details);
+
+  void _handleDragEnd(DragEndDetails details) => _drag?.end(details);
+
+  void _handleDragCancel() {
+    _hold?.cancel();
+    _drag?.cancel();
+  }
+
+  // The same axis as Scrollable, including Shift with a mouse wheel.
+  double _delta(PointerScrollEvent event) {
+    final flip =
+        event.kind == PointerDeviceKind.mouse &&
+        HardwareKeyboard.instance.logicalKeysPressed.any(
+          ScrollConfiguration.of(context).pointerAxisModifiers.contains,
+        );
+    return flip ? event.scrollDelta.dx : event.scrollDelta.dy;
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    final position = _scrollable;
+    if (event is! PointerScrollEvent || position == null) return;
+    final target = (position.pixels + _delta(event)).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (target == position.pixels) return;
+    // The definition's own scroll view registers first for a wheel over it.
+    GestureBinding.instance.pointerSignalResolver.register(event, (event) {
+      if (event is PointerScrollEvent) position.pointerScroll(_delta(event));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final configuration = ScrollConfiguration.of(context);
+    final physics = configuration.getScrollPhysics(context);
+    // Padding has nothing to hit, so take the whole card, as Scrollable does.
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerSignal: _handlePointerSignal,
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        gestures: {
+          VerticalDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                VerticalDragGestureRecognizer
+              >(
+                () => VerticalDragGestureRecognizer(
+                  supportedDevices: configuration.dragDevices,
+                ),
+                (recognizer) => recognizer
+                  ..onDown = _handleDragDown
+                  ..onStart = _handleDragStart
+                  ..onUpdate = _handleDragUpdate
+                  ..onEnd = _handleDragEnd
+                  ..onCancel = _handleDragCancel
+                  ..minFlingDistance = physics.minFlingDistance
+                  ..minFlingVelocity = physics.minFlingVelocity
+                  ..maxFlingVelocity = physics.maxFlingVelocity
+                  ..velocityTrackerBuilder = configuration
+                      .velocityTrackerBuilder(context)
+                  ..multitouchDragStrategy = configuration
+                      .getMultitouchDragStrategy(context)
+                  ..gestureSettings = MediaQuery.maybeGestureSettingsOf(
+                    context,
+                  )
+                  ..supportedDevices = configuration.dragDevices,
+              ),
+        },
+        child: widget.child,
+      ),
     );
   }
 }

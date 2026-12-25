@@ -1,9 +1,10 @@
-import 'dart:ui' show PointerDeviceKind, Tristate;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction, Tristate;
 
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym/src/dashronym_close_button.dart';
 import 'package:dashronym/src/dashronym_inline.dart';
 import 'package:dashronym/src/dashronym_tooltip_card.dart';
+import 'package:dashronym/src/dashronym_tooltip_constraints.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -22,6 +23,51 @@ Widget _testHarness(Widget child) {
 DashronymTheme _theme() => const DashronymTheme(enableHover: false);
 
 void main() {
+  for (final fading in [false, true]) {
+    testWidgets('muting a tab removes its ${fading ? 'fading' : 'open'} card', (
+      tester,
+    ) async {
+      final trigger = DashronymText(
+        'SDK',
+        registry: DashronymRegistry({'SDK': 'Kit'}),
+      );
+      Widget tabs(bool first) => testHost(
+        Stack(
+          children: [
+            Offstage(
+              offstage: !first,
+              child: TickerMode(
+                enabled: first,
+                child: Center(child: trigger),
+              ),
+            ),
+            if (!first) const Center(child: Text('Second tab')),
+          ],
+        ),
+      );
+      final card = find.byType(DashronymTooltipCard, skipOffstage: false);
+      await tester.pumpWidget(tabs(true));
+      await tester.tap(find.bySemanticsLabel('SDK'));
+      await tester.pumpAndSettle();
+      expect(card, findsOneWidget);
+      if (fading) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(card, findsOneWidget);
+      }
+      await tester.pumpWidget(tabs(false));
+      await tester.pumpAndSettle();
+      expect(find.text('Second tab'), findsOneWidget);
+      expect(card, findsNothing);
+      await tester.pumpWidget(tabs(true));
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      await tester.tap(find.bySemanticsLabel('SDK'));
+      await tester.pumpAndSettle();
+      expect(card, findsOneWidget);
+    });
+  }
+
   testWidgets('DashronymInline toggles tooltip via pointer and keyboard', (
     tester,
   ) async {
@@ -287,6 +333,60 @@ void main() {
     await gesture.removePointer();
   });
 
+  testWidgets('removing a hovered card permits the next hover to end', (
+    tester,
+  ) async {
+    final registry = DashronymRegistry({'SDK': 'Kit'});
+    Future<void> render(bool hover) => tester.pumpWidget(
+      _testHarness(
+        DashronymText(
+          'SDK',
+          registry: registry,
+          theme: DashronymTheme(enableHover: hover),
+        ),
+      ),
+    );
+    await render(true);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final trigger = tester.getCenter(find.bySemanticsLabel('SDK'));
+    final card = find.byType(DashronymTooltipCard);
+    Future<void> move(Offset position) async {
+      await mouse.moveTo(position);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+    }
+
+    await move(trigger);
+    await move(tester.getCenter(card));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    await move(Offset.zero);
+    await move(trigger);
+    expect(card, findsOneWidget);
+    await move(Offset.zero);
+    expect(card, findsNothing);
+
+    // A theme update can disable hover while the next show is pending.
+    await mouse.moveTo(trigger);
+    await tester.pump(const Duration(milliseconds: 50));
+    await render(false);
+    await move(Offset.zero);
+    expect(card, findsNothing);
+
+    // Disabling hover must not strand a card waiting for its hide timer.
+    await render(true);
+    await move(trigger);
+    expect(card, findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(milliseconds: 50));
+    await render(false);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+  });
+
   testWidgets('close button tooltip can open inside the Dashronym overlay', (
     tester,
   ) async {
@@ -339,7 +439,7 @@ void main() {
     expect(find.byType(DashronymTooltipCard), findsNothing);
   });
 
-  testWidgets('rebuilds dispose replaced tooltip curve animations', (
+  testWidgets('curves are lazy and replaced curves are disposed', (
     tester,
   ) async {
     final events = <ObjectEvent>[];
@@ -385,6 +485,9 @@ void main() {
       ),
     );
 
+    expect(events, isEmpty);
+    await tester.tap(find.text('SDK'));
+    await tester.pumpAndSettle();
     expect(events.whereType<ObjectCreated>(), hasLength(2));
     expect(events.whereType<ObjectDisposed>(), isEmpty);
 
@@ -695,7 +798,21 @@ void main() {
     expect(rect.top, greaterThanOrEqualTo(20));
     expect(rect.bottom, lessThanOrEqualTo(200));
     expect(rect.height, lessThanOrEqualTo(164));
-    expect(find.byType(SingleChildScrollView), findsWidgets);
+    final close = find.byTooltip('Hide definition for A11Y');
+    expect(close.hitTestable(), findsOneWidget);
+    final initialPosition = tester.getRect(close);
+    final scroll = find.semantics.byPredicate(
+      (node) => node.getSemanticsData().hasAction(SemanticsAction.scrollUp),
+    );
+    expect(scroll.evaluate(), hasLength(1));
+    tester.semantics.performAction(scroll, SemanticsAction.scrollUp);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text(description)).dy, lessThan(rect.top));
+    expect(tester.getRect(close), initialPosition);
+    expect(tester.getSemantics(card).value, description);
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -847,19 +964,149 @@ void main() {
       ),
     );
 
-    tester.semantics.tap(
-      find.semantics.byHint('Double tap to show definition for SDK.'),
-    );
+    tester.semantics.tap(find.semantics.byLabel('SDK'));
     await tester.pumpAndSettle();
-    tester.semantics.tap(
-      find.semantics.byHint('Double tap to show definition for API.'),
-    );
+    tester.semantics.tap(find.semantics.byLabel('API'));
     await tester.pumpAndSettle();
 
     expect(find.text('Software Development Kit'), findsOneWidget);
     expect(find.text('Application Programming Interface'), findsOneWidget);
 
     semantics.dispose();
+  });
+
+  testWidgets('a custom card opens in a section with saved expansion state', (
+    tester,
+  ) async {
+    final section = ExpansibleController();
+    addTearDown(section.dispose);
+    await tester.pumpWidget(
+      _testHarness(
+        Expansible(
+          key: const PageStorageKey('section'),
+          controller: section,
+          headerBuilder: (_, _) => const Text('Section'),
+          bodyBuilder: (_, _) => DashronymText(
+            'SDK',
+            registry: DashronymRegistry({'SDK': 'Kit'}),
+            tooltipBuilder: (_, details) => Text(details.description),
+          ),
+        ),
+      ),
+    );
+    section.expand();
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Kit'), findsOneWidget);
+    expect(section.isExpanded, isTrue);
+  });
+
+  testWidgets('a custom card keeps its own scroll offset only while open', (
+    tester,
+  ) async {
+    final page = ScrollController();
+    addTearDown(page.dispose);
+    final bucket = PageStorageBucket();
+    Widget article(String description) => _testHarness(
+      PageStorage(
+        bucket: bucket,
+        child: SingleChildScrollView(
+          key: const PageStorageKey('article'),
+          controller: page,
+          child: Column(
+            children: [
+              const SizedBox(height: 200),
+              DashronymText(
+                'SDK',
+                registry: DashronymRegistry({'SDK': description}),
+                tooltipBuilder: (_, details) => SizedBox(
+                  height: 1500,
+                  child: Text(details.description),
+                ),
+              ),
+              const SizedBox(height: 1000),
+            ],
+          ),
+        ),
+      ),
+    );
+    ScrollPosition cardPosition(String description) =>
+        Scrollable.of(tester.element(find.text(description))).position;
+
+    await tester.pumpWidget(article('Kit'));
+    page.jumpTo(100);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    expect(cardPosition('Kit').pixels, 0);
+
+    cardPosition('Kit').jumpTo(250);
+    await tester.pumpWidget(article('Updated kit'));
+    await tester.pumpAndSettle();
+    expect(cardPosition('Updated kit').pixels, 250);
+    expect(page.offset, 100);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Updated kit'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    expect(cardPosition('Updated kit').pixels, 0);
+
+    // Remount the article to verify its saved offset was never overwritten.
+    await tester.pumpWidget(_testHarness(const SizedBox.shrink()));
+    await tester.pumpWidget(article('Kit'));
+    await tester.pumpAndSettle();
+    expect(page.offset, 100);
+  });
+
+  testWidgets('Custom tooltip builder clamps width in landscape', (
+    tester,
+  ) async {
+    const customTooltipKey = ValueKey('custom-tooltip');
+    await tester.binding.setSurfaceSize(const Size(640, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _testHarness(
+        DashronymInline(
+          acronym: 'SDK',
+          description: 'Software Development Kit',
+          theme: _theme(),
+          textStyle: const TextStyle(fontSize: 18),
+          tooltipBuilder: (context, details) {
+            return DecoratedBox(
+              key: customTooltipKey,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFFFF),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: SizedBox(
+                width: 900,
+                child: const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text(
+                    'Custom tooltip content that would otherwise overflow horizontally when space is tight.',
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SDK'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+    final renderBox = tester.renderObject<RenderBox>(
+      find.byKey(customTooltipKey),
+    );
+    final width = renderBox.size.width;
+    final maxExpectedWidth = 640 - DashronymTooltipConstraints.outerGutter * 2;
+    expect(width, lessThanOrEqualTo(maxExpectedWidth));
+    expect(width, closeTo(600, 0.1));
   });
 
   testWidgets('DashronymInline uses custom tooltipBuilder when provided', (
@@ -974,7 +1221,11 @@ void main() {
     tester.binding.handleMetricsChanged();
     await tester.pump();
 
-    await tester.drag(find.byType(ListView), const Offset(0, -60));
+    // Start beside the card, which keeps its own drags.
+    await tester.dragFrom(
+      tester.getTopLeft(find.byType(ListView)) + const Offset(4, 4),
+      const Offset(0, -60),
+    );
     await tester.pump();
     await tester.pumpAndSettle();
     expect(find.byType(DashronymTooltipCard), findsNothing);
@@ -1003,6 +1254,240 @@ void main() {
     await tester.tap(find.byTooltip('Hide definition for SDK'));
     await tester.pumpAndSettle();
     expect(find.byType(DashronymTooltipCard), findsNothing);
+  });
+
+  for (final (name, builder) in <(String, DashronymTooltipBuilder?)>[
+    ('stock', null),
+    (
+      'custom',
+      (_, details) => SizedBox(height: 80, child: Text(details.description)),
+    ),
+  ]) {
+    testWidgets('a $name card keeps taps, swipes and hover from the page '
+        'behind it', (tester) async {
+      var deleted = false;
+      var taps = 0;
+      await tester.pumpWidget(
+        testHost(
+          Align(
+            alignment: Alignment.topLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DashronymText(
+                  'SDK',
+                  registry: DashronymRegistry({'SDK': 'Kit'}),
+                  tooltipBuilder: builder,
+                ),
+                Dismissible(
+                  key: const ValueKey('row'),
+                  onDismissed: (_) => deleted = true,
+                  child: GestureDetector(
+                    onTap: () => taps++,
+                    child: SizedBox(
+                      width: 600,
+                      height: 200,
+                      // Enough terms to lie under any part of the card.
+                      child: DashronymText(
+                        'API ' * 200,
+                        registry: DashronymRegistry({'API': 'Interface'}),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.bySemanticsLabel('SDK'));
+      await tester.pumpAndSettle();
+      final definition = find.text('Kit');
+      expect(definition, findsOneWidget);
+
+      await tester.tap(definition);
+      await tester.pumpAndSettle();
+      expect(definition, findsOneWidget);
+      expect(taps, 0);
+
+      await tester.drag(definition, const Offset(500, 0));
+      await tester.pumpAndSettle();
+      expect(deleted, isFalse);
+      expect(definition, findsOneWidget);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(definition));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(definition, findsOneWidget);
+      expect(find.text('Interface'), findsNothing);
+    });
+  }
+
+  testWidgets('a finger can rest on the card of selectable text', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      testHost(
+        SelectableRegion(
+          selectionControls: emptyTextSelectionControls,
+          child: SizedBox.expand(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: DashronymText(
+                'SDK',
+                registry: DashronymRegistry({'SDK': 'Kit'}),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    final finger = await tester.startGesture(
+      tester.getCenter(find.text('Kit')),
+    );
+    // Long enough to show the press, and short of a long press.
+    for (var frame = 0; frame < 25; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('Kit'), findsOneWidget);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Kit'), findsOneWidget);
+  });
+
+  testWidgets('a long definition scrolls from anywhere on its card', (
+    tester,
+  ) async {
+    final page = ScrollController();
+    addTearDown(page.dispose);
+    await tester.pumpWidget(
+      testHost(
+        ListView(
+          controller: page,
+          children: [
+            DashronymText(
+              'SDK',
+              registry: DashronymRegistry({'SDK': 'Long definition. ' * 200}),
+            ),
+            const SizedBox(height: 2000),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    final definition = find.textContaining('Long definition.');
+    final close = find.byTooltip('Hide definition for SDK');
+    final closeRect = tester.getRect(close);
+    final card = tester.getRect(find.byType(DashronymTooltipCard));
+    double top() => tester.getTopLeft(definition).dy;
+
+    for (final (part, point) in [
+      ('Close', closeRect.center),
+      ('the padding', card.topRight + const Offset(-4, 40)),
+      ('the icon', card.centerLeft + const Offset(20, 0)),
+      ('the words', card.center),
+    ]) {
+      var before = top();
+      await tester.dragFrom(point, const Offset(0, -80));
+      await tester.pumpAndSettle();
+      expect(definition, findsOneWidget, reason: 'swipe on $part');
+      expect(top(), lessThan(before), reason: 'swipe on $part');
+
+      before = top();
+      final wheel = TestPointer(1, PointerDeviceKind.mouse)..hover(point);
+      await tester.sendEventToBinding(wheel.scroll(const Offset(0, 60)));
+      await tester.pumpAndSettle();
+      expect(definition, findsOneWidget, reason: 'wheel on $part');
+      expect(top(), lessThan(before), reason: 'wheel on $part');
+    }
+    expect(page.offset, 0);
+    expect(tester.getRect(close), closeRect);
+  });
+
+  Future<Finder> openLongCard(WidgetTester tester) async {
+    await tester.pumpWidget(
+      testHost(
+        Align(
+          alignment: Alignment.topLeft,
+          child: DashronymText(
+            'SDK',
+            registry: DashronymRegistry({'SDK': 'Long definition. ' * 200}),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    return find.textContaining('Long definition.');
+  }
+
+  testWidgets('one tap on Close closes a card whose text is still moving', (
+    tester,
+  ) async {
+    final definition = await openLongCard(tester);
+    final scrollable = find.ancestor(
+      of: definition,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+    await tester.fling(scrollable, const Offset(0, -150), 1500);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(position.isScrollingNotifier.value, isTrue);
+
+    await tester.tap(find.byTooltip('Hide definition for SDK'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DashronymTooltipCard), findsNothing);
+  });
+
+  testWidgets(
+    'overscroll and scrollbars belong to the definition alone',
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.macOS,
+    }),
+    (tester) async {
+      final definition = await openLongCard(tester);
+      final close = find.byTooltip('Hide definition for SDK');
+      var decorations = 0;
+      for (final decoration in [
+        find.byType(GlowingOverscrollIndicator),
+        find.byType(RawScrollbar),
+      ]) {
+        final around = find.ancestor(of: definition, matching: decoration);
+        if (around.evaluate().isEmpty) continue;
+        decorations++;
+        expect(find.ancestor(of: close, matching: decoration), findsNothing);
+      }
+      expect(decorations, greaterThan(0));
+    },
+  );
+
+  testWidgets('a scroll action moves the definition by most of what shows', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(150, 300);
+    addTearDown(tester.view.reset);
+    final definition = await openLongCard(tester);
+    final scrollable = find.ancestor(
+      of: definition,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+
+    tester.semantics.performAction(
+      find.semantics.byAction(SemanticsAction.scrollUp),
+      SemanticsAction.scrollUp,
+    );
+    await tester.pumpAndSettle();
+    // Flutter's step for one action, so the next screen overlaps this one.
+    expect(position.pixels, moreOrLessEquals(position.viewportDimension * .8));
   });
 
   testWidgets('DashronymInline hides tooltip on orientation change', (
@@ -1036,8 +1521,179 @@ void main() {
     expect(find.byType(DashronymTooltipCard), findsNothing);
   });
 
+  testWidgets('local orientation changes dismiss an open definition', (
+    tester,
+  ) async {
+    final registry = DashronymRegistry({'SDK': 'Kit'});
+    Widget page(Size size) => testHost(
+      MediaQuery(
+        data: MediaQueryData(size: size),
+        child: Center(child: DashronymText('SDK', registry: registry)),
+      ),
+    );
+    final term = find.bySemanticsLabel('SDK');
+    final close = find.byTooltip('Hide definition for SDK');
+    await tester.pumpWidget(page(const Size(400, 600)));
+    await tester.tap(term);
+    await tester.pumpAndSettle();
+    // Resizing a pane without changing its orientation keeps the card.
+    await tester.pumpWidget(page(const Size(440, 600)));
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+    await tester.pumpWidget(page(const Size(600, 440)));
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    await tester.tap(term);
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+
+    // Reopen after layout, before the old portal removal callback runs.
+    tester.binding.addPostFrameCallback((_) {
+      tester.semantics.tap(find.semantics.byLabel('SDK'));
+    });
+    await tester.pumpWidget(page(const Size(400, 600)));
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+  });
+
+  for (final shared in [true, false]) {
+    testWidgets('moving a keyed term between panes, shared scope: $shared', (
+      tester,
+    ) async {
+      final registry = DashronymRegistry({'SDK': 'Kit'});
+      final term = DashronymText('SDK', key: GlobalKey());
+      Widget page(bool right) {
+        Widget pane(bool second) {
+          final child = Center(
+            child: second == right ? term : const SizedBox(),
+          );
+          return Expanded(
+            child: shared
+                ? child
+                : DashronymScope(registry: registry, child: child),
+          );
+        }
+
+        return testHost(
+          DashronymScope(
+            registry: registry,
+            child: Row(children: [pane(false), pane(true)]),
+          ),
+        );
+      }
+
+      final close = find.byTooltip('Hide definition for SDK');
+      await tester.pumpWidget(page(false));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget);
+      await tester.pumpWidget(page(true));
+      await tester.pumpAndSettle();
+      expect(close, shared ? findsOneWidget : findsNothing);
+      if (!shared) {
+        await tester.tap(find.bySemanticsLabel('SDK'));
+        await tester.pumpAndSettle();
+        expect(close, findsOneWidget);
+      }
+    });
+  }
+
+  for (final activation in ['tap', 'Tab', 'Tab to Close']) {
+    testWidgets('jump past a kept-alive term after $activation', (
+      tester,
+    ) async {
+      final page = ScrollController();
+      addTearDown(page.dispose);
+      final registry = DashronymRegistry({'SDK': 'Kit'});
+      await tester.pumpWidget(
+        testHost(
+          ListView.builder(
+            controller: page,
+            itemExtent: 90,
+            itemCount: 120,
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: false,
+            addSemanticIndexes: false,
+            itemBuilder: (_, index) => index == 0
+                ? KeepAlive(
+                    keepAlive: true,
+                    child: Center(
+                      child: DashronymText('SDK', registry: registry),
+                    ),
+                  )
+                : Text('Item $index'),
+          ),
+        ),
+      );
+      final term = find.bySemanticsLabel('SDK');
+      final original = tester.element(term);
+      final close = find.byTooltip('Hide definition for SDK');
+      if (activation == 'tap') {
+        await tester.tap(term);
+      } else {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        if (activation == 'Tab to Close') {
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        }
+      }
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget);
+      if (activation == 'Tab to Close') {
+        expect(
+          tester.getSemantics(close).flagsCollection.isFocused,
+          Tristate.isTrue,
+        );
+      }
+      page.jumpTo(7400);
+      await tester.pumpAndSettle();
+      expect(close, findsNothing);
+      page.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(tester.element(term), same(original));
+      expect(close, findsNothing);
+      await tester.tap(term);
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget);
+    });
+  }
+
+  testWidgets('scrolling an outer viewport dismisses a nested term', (
+    tester,
+  ) async {
+    final page = ScrollController();
+    addTearDown(page.dispose);
+    await tester.pumpWidget(
+      testHost(
+        SingleChildScrollView(
+          controller: page,
+          child: Column(
+            children: [
+              const SizedBox(height: 200),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DashronymText(
+                  'SDK',
+                  registry: DashronymRegistry({'SDK': 'Kit'}),
+                ),
+              ),
+              const SizedBox(height: 1000),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kit'), findsOneWidget);
+    page.jumpTo(350);
+    await tester.pumpAndSettle();
+    expect(find.text('Kit'), findsNothing);
+  });
+
   testWidgets('Scrolling dismisses a visible tooltip', (tester) async {
     final controller = ScrollController();
+    addTearDown(controller.dispose);
 
     await tester.pumpWidget(
       _testHarness(
@@ -1063,6 +1719,14 @@ void main() {
     );
 
     await tester.tap(find.text('SDK'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DashronymTooltipCard), findsOneWidget);
+
+    // A queued scroll dismissal belongs only to the original card.
+    controller.jumpTo(5);
+    final trigger = find.semantics.byLabel('SDK');
+    tester.semantics.tap(trigger);
+    tester.semantics.tap(trigger);
     await tester.pumpAndSettle();
     expect(find.byType(DashronymTooltipCard), findsOneWidget);
 

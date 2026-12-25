@@ -205,7 +205,7 @@ class DashronymTooltipViewport extends StatelessWidget {
               )
             : resolvedConstraints;
         final constrainedChild = makeScrollable
-            ? SingleChildScrollView(primary: false, child: child)
+            ? _CustomCardScrollView(child: child)
             : child;
         return DashronymTooltipConstraintScope(
           constraints: appliedConstraints,
@@ -220,4 +220,32 @@ class DashronymTooltipViewport extends StatelessWidget {
       },
     );
   }
+}
+
+// A custom card shares PageStorage with its trigger. Keep its offset local
+// so it never reads or overwrites the surrounding list or section's state.
+class _CustomCardScrollView extends StatefulWidget {
+  const _CustomCardScrollView({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_CustomCardScrollView> createState() => _CustomCardScrollViewState();
+}
+
+class _CustomCardScrollViewState extends State<_CustomCardScrollView> {
+  final _controller = ScrollController(keepScrollOffset: false);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    controller: _controller,
+    primary: false,
+    child: widget.child,
+  );
 }

@@ -29,7 +29,7 @@ Future<void> _pumpCupertinoApp(
       ),
     ),
   );
-  await tester.tap(find.text('SDK'));
+  await tester.tap(find.bySemanticsLabel('SDK'));
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
 }
@@ -83,7 +83,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('SDK'));
+    await tester.tap(find.bySemanticsLabel('SDK'));
     await tester.pumpAndSettle();
 
     final context = tester.element(find.byType(CupertinoPageScaffold));
@@ -93,4 +93,21 @@ void main() {
     );
     expect(find.byIcon(CupertinoIcons.xmark), findsOneWidget);
   });
+
+  for (final explicit in [false, true]) {
+    final title = titleText(explicit);
+    final label = explicit ? 'explicit' : 'automatic';
+    testWidgets('an $label label names the Cupertino button around the text', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        CupertinoApp(
+          home: Center(
+            child: CupertinoButton(onPressed: () {}, child: title),
+          ),
+        ),
+      );
+      await expectNamedControl(tester, (flags) => flags.isButton);
+    });
+  }
 }

@@ -4,7 +4,7 @@
 /.github/
 /.vscode/
 
-# Product planning belongs in the source repository, not the pub artifact.
+# Source artwork and its generator.
 /docs/
 
 # Local Dart and Flutter state.
@@ -29,6 +29,7 @@
 /doc/
 /packagetester/
 /package_tester/
+/test/src/dashronym_inline_golden_test.dart
 /test/src/goldens/
 /test/**/failures/
 *.class
@@ -49,3 +50,8 @@
 /migrate_working_dir/
 /agents.md
 /CLAUDE.md
+
+# Profile harness and its smoke tests are only used by contributors.
+/example/benchmark/
+/example/lib/benchmark.dart
+/example/test/benchmark_test.dart

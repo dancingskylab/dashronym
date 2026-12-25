@@ -20,7 +20,7 @@ void main() {
           home: Center(child: DashronymText('SDK', registry: _registry)),
         ),
       );
-      await tester.tap(find.text('SDK'));
+      await tester.tap(find.bySemanticsLabel('SDK'));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);

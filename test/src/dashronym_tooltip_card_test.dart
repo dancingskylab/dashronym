@@ -1,5 +1,6 @@
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym/src/dashronym_tooltip_card.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/widgets.dart';
 
 import 'support/dashronym_test_host.dart';
@@ -7,6 +8,35 @@ import 'support/dashronym_test_host.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('a single-line host does not truncate the open definition', (
+    tester,
+  ) async {
+    const description =
+        'Software Development Kit.\nIncludes tools and libraries.';
+    await tester.pumpWidget(
+      testHost(
+        DefaultTextStyle(
+          style: hostTextStyle.copyWith(overflow: TextOverflow.ellipsis),
+          maxLines: 1,
+          child: DashronymText(
+            'Use the (SDK).',
+            registry: DashronymRegistry({'SDK': description}),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+
+    final definition = tester.renderObject<RenderParagraph>(
+      find.text(description),
+    );
+    expect(definition.didExceedMaxLines, isFalse);
+    expect(definition.maxLines, isNull);
+    expect(definition.overflow, TextOverflow.clip);
+  });
+
   testWidgets('DashronymTooltipCard decorates semantics and styles', (
     tester,
   ) async {
@@ -63,6 +93,31 @@ void main() {
       greaterThanOrEqualTo(constrainedBox.constraints.minWidth),
     );
     expect(constrainedBox.constraints.maxWidth, lessThanOrEqualTo(360));
+  });
+
+  testWidgets('a narrow card keeps the definition and close action usable', (
+    tester,
+  ) async {
+    var closed = false;
+    await tester.pumpWidget(
+      testHost(
+        Center(
+          child: DashronymTooltipCard(
+            acronym: 'SDK',
+            description: 'Software Development Kit',
+            theme: const DashronymTheme(tooltipMaxWidth: 92),
+            onClose: () => closed = true,
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.text('Software Development Kit')).width,
+      greaterThan(48),
+    );
+    await tester.tap(find.byTooltip('Hide definition for SDK'));
+    expect(closed, isTrue);
   });
 
   testWidgets('DashronymTooltipCard expands when landscape is wide', (

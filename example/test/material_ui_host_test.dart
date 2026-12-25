@@ -2,6 +2,7 @@
 import 'package:dashronym/dashronym.dart';
 import 'package:dashronym_example/main.dart';
 import 'package:dashronym_example/material_theme.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -35,7 +36,7 @@ Future<ThemeData> _pumpMaterialApp(
       ),
     ),
   );
-  await tester.tap(find.text('SDK'));
+  await tester.tap(find.bySemanticsLabel('SDK'));
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
   return theme;
@@ -70,11 +71,65 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(const DashronymExampleApp());
-    await tester.tap(find.text('SDK').first);
+    final labels = tester.semantics
+        .simulatedAccessibilityTraversal()
+        .map((node) => node.label.trim())
+        .where((label) => label.isNotEmpty);
+    expect(
+      labels,
+      containsAllInOrder([
+        "What's new",
+        'Version 4.2 rebuilds sync on top of our new',
+        'SDK',
+        'and talks directly to the same',
+        'API',
+      ]),
+    );
+    await tester.tap(find.bySemanticsLabel('SDK').first);
     await tester.pumpAndSettle();
 
     expect(openCard, findsOneWidget);
     expect(find.byIcon(Icons.info_outline), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final explicit in [false, true]) {
+    final title = titleText(explicit);
+    final label = explicit ? 'explicit' : 'automatic';
+    for (final (name, control, isControl) in [
+      (
+        'list tile',
+        ListTile(title: title, onTap: () {}),
+        (SemanticsFlags flags) => flags.isButton,
+      ),
+      (
+        'button',
+        TextButton(onPressed: () {}, child: title),
+        (SemanticsFlags flags) => flags.isButton,
+      ),
+      (
+        'field',
+        TextField(decoration: InputDecoration(label: title)),
+        (SemanticsFlags flags) => flags.isTextField,
+      ),
+      (
+        'page title',
+        AppBar(title: title),
+        (SemanticsFlags flags) => flags.isHeader,
+      ),
+    ]) {
+      testWidgets('an $label label names the $name around the text', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(child: SizedBox(height: 80, child: control)),
+            ),
+          ),
+        );
+        await expectNamedControl(tester, isControl);
+      });
+    }
+  }
 }

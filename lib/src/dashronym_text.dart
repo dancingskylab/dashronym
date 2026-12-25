@@ -1,5 +1,20 @@
+import 'package:flutter/gestures.dart'
+    show
+        TapGestureRecognizer,
+        DoubleTapGestureRecognizer,
+        LongPressGestureRecognizer;
+import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        RenderParagraph,
+        RenderStack,
+        Selectable,
+        SelectionRegistrar,
+        StackParentData;
 import 'package:flutter/widgets.dart';
 
+import 'dashronym_card_palette.dart';
 import 'dashronym_config.dart';
 import 'dashronym_parser.dart';
 import 'dashronym_inline.dart';
@@ -10,15 +25,15 @@ import 'dashronym_theme_scope.dart';
 import 'dashronym_tooltip_controller.dart';
 
 part 'dashronym_span_transformer.dart';
+part 'dashronym_paragraph.dart';
 
 /// Renders text with inline, accessible glossary tooltips for matched acronyms.
 ///
-/// This widget scans [text] using the provided [DashronymRegistry] and replaces
-/// matches with interactive [WidgetSpan]s (see [DashronymInline]) while
-/// preserving your typography, layout, and semantics. Non-matching text is
-/// emitted as regular [TextSpan]s. The result is painted by a [RichText]
-/// configured from the surrounding [DefaultTextStyle] and the provided
-/// constructor parameters.
+/// This widget scans [text] using the provided [DashronymRegistry] and makes
+/// each match an interactive disclosure button. The letters stay in the
+/// [RichText] paragraph so Flutter handles wrapping, ordering and selection.
+/// Typography and layout follow the surrounding [DefaultTextStyle] and the
+/// provided constructor parameters.
 ///
 /// Example:
 /// ```dart
@@ -67,9 +82,11 @@ class DashronymText extends StatelessWidget {
   /// Creates a glossary-aware widget from an existing inline-span tree.
   ///
   /// Text inside nested [TextSpan]s is processed recursively while existing
-  /// [WidgetSpan]s and span metadata are preserved. A span with an explicit
-  /// [TextSpan.semanticsLabel] is treated as an author-controlled semantics
-  /// boundary and is left unchanged.
+  /// [WidgetSpan]s retain their state across glossary changes. A span with
+  /// an explicit [TextSpan.semanticsLabel] is excluded from matching.
+  /// A [TextSpan.recognizer] keeps the original text and action when all its
+  /// non-whitespace text matches terms. In mixed text, its action stays on
+  /// the remaining prose and each matched term opens its own definition.
   ///
   /// For compatibility, [text] remains a non-null [String] and is `''` for
   /// instances created by this constructor. The original tree is available
@@ -167,8 +184,13 @@ class DashronymText extends StatelessWidget {
   /// Optional semantics label read by accessibility services.
   ///
   /// When provided, this replaces the non-interactive prose exposed by the
-  /// [RichText]. Matched acronyms remain separate semantic buttons, so adding
-  /// a label does not make glossary definitions unreachable.
+  /// [RichText], including individual prose labels. Matched acronyms and
+  /// authored links retain their own labels and actions, and widgets in the
+  /// text stay separate.
+  ///
+  /// A button, list tile, field or heading that merges this text into its
+  /// name normally gets the displayed sentence automatically. Use this
+  /// property to supply a different name or to label a custom control.
   final String? semanticsLabel;
 
   /// Optional stable identifier exposed on the outer semantics node.
@@ -250,23 +272,21 @@ class DashronymText extends StatelessWidget {
         DefaultSelectionStyle.of(context).selectionColor ??
         DefaultSelectionStyle.defaultColor;
 
-    // Parse the source into spans with inline tooltip widgets.
+    // Keep authored spans alongside the registered terms.
     final sourceSpan = inlineSpan;
+    final labelHost = _namesHost(context);
+    final parser = DashronymParser(
+      registry: effectiveRegistry,
+      config: effectiveConfig,
+      theme: effectiveTheme,
+      baseStyle: resolvedStyle,
+      tooltipBuilder: effectiveTooltipBuilder,
+      suppressProse: semanticsLabel != null || labelHost,
+    );
     final spans = sourceSpan == null
-        ? DashronymParser(
-            registry: effectiveRegistry,
-            config: effectiveConfig,
-            theme: effectiveTheme,
-            baseStyle: resolvedStyle,
-            tooltipBuilder: effectiveTooltipBuilder,
-          ).parseToSpans(text, locale: effectiveLocale)
+        ? parser.parseToSpans(text, locale: effectiveLocale)
         : <InlineSpan>[
-            _DashronymSpanTransformer(
-              registry: effectiveRegistry,
-              config: effectiveConfig,
-              theme: effectiveTheme,
-              tooltipBuilder: effectiveTooltipBuilder,
-            ).transform(
+            _DashronymSpanTransformer(parser).transform(
               sourceSpan,
               inheritedStyle: resolvedStyle,
               inheritedLocale: effectiveLocale,
@@ -276,20 +296,29 @@ class DashronymText extends StatelessWidget {
 
     final textSpan = TextSpan(
       style: resolvedStyle,
-      children: _withDirectionalMarks(
-        semanticsLabel == null
-            ? spans
-            : spans.map(_withoutPlainTextSemantics).toList(),
-        effectiveTextDirection,
-      ),
+      children: spans,
     );
 
     // Honor the text-spacing overrides that web accessibility settings
-    // publish through MediaQuery, as Text does. Each acronym trigger is a Text
-    // and applies them itself.
+    // publish through MediaQuery, as Text does.
     final spacingOverride = _textSpacingOverride(context);
 
-    Widget result = RichText(
+    final (:source, :ranges, :hasWidgets) = _inlineTerms(
+      spacingOverride == null
+          ? textSpan
+          : _withTextSpacing(textSpan, spacingOverride),
+      labeled: semanticsLabel != null,
+      selectable: selectionRegistrar != null,
+    );
+    final label =
+        semanticsLabel ??
+        (labelHost && ranges.isNotEmpty
+            ? source.toPlainText(includePlaceholders: false)
+            : null);
+    final paragraph = label == null
+        ? source
+        : _withoutPlainTextSemantics(source) as TextSpan;
+    Widget render(TextSpan text, SelectionRegistrar? registrar) => RichText(
       textAlign: effectiveTextAlign,
       textDirection: effectiveTextDirection,
       locale: effectiveLocale,
@@ -303,16 +332,27 @@ class DashronymText extends StatelessWidget {
       textWidthBasis: effectiveTextWidthBasis,
       textHeightBehavior: effectiveTextHeightBehavior,
       hyphens: hyphens ?? Hyphens.manual,
-      selectionRegistrar: selectionRegistrar,
+      selectionRegistrar: registrar,
       selectionColor: effectiveSelectionColor,
-      text: spacingOverride == null
-          ? textSpan
-          : _withTextSpacing(textSpan, spacingOverride),
+      text: text,
     );
+    Widget layOut(TextSpan text) => hasWidgets && selectionRegistrar != null
+        ? _SelectableParagraph(text: text, render: render)
+        : render(text, selectionRegistrar);
+    Widget result = hasWidgets || ranges.isNotEmpty
+        ? FocusTraversalGroup(
+            policy: OrderedTraversalPolicy(
+              secondary: WidgetOrderTraversalPolicy(),
+            ),
+            child: _FocusableParagraph(
+              source: paragraph,
+              ranges: ranges,
+              layOut: layOut,
+            ),
+          )
+        : layOut(paragraph);
 
-    // Keep the original scaler ambient for tooltip content and direct child
-    // widgets. Dashronym's WidgetSpan trigger explicitly opts out at its Text
-    // leaf because Flutter scales inline widgets at the render boundary.
+    // Tooltip content uses the same text scaling as the paragraph.
     final mediaQuery =
         ambientMediaQuery ?? MediaQueryData.fromView(View.of(context));
     result = MediaQuery(
@@ -329,12 +369,18 @@ class DashronymText extends StatelessWidget {
         child: result,
       );
     }
-    if (semanticsLabel != null || semanticsIdentifier != null) {
+    // An identifier forces a separate node. Put the host's name outside
+    // that boundary so a button can still absorb it.
+    final separateId = labelHost && semanticsIdentifier != null;
+    if (separateId) {
+      result = Semantics(identifier: semanticsIdentifier, child: result);
+    }
+    if (labelHost || semanticsLabel != null || semanticsIdentifier != null) {
+      // Keep this wrapper when the last term disappears. Embedded widgets
+      // retain their state and the plain paragraph supplies its own label.
       result = Semantics(
-        container: semanticsLabel != null,
-        explicitChildNodes: semanticsLabel != null,
-        label: semanticsLabel,
-        identifier: semanticsIdentifier,
+        label: label,
+        identifier: separateId ? null : semanticsIdentifier,
         textDirection: effectiveTextDirection,
         child: result,
       );
@@ -346,6 +392,161 @@ class DashronymText extends StatelessWidget {
 
     return result;
   }
+}
+
+// A host that merges text needs the sentence on its own node. Standalone
+// paragraphs instead interleave the surrounding prose with the term buttons.
+bool _namesHost(BuildContext context) {
+  var merge = false;
+  var child = context.widget;
+  var hasFollowingSibling = false;
+  context.visitAncestorElements((element) {
+    final widget = element.widget;
+    if (widget is Scrollable) return false;
+    // A subtitle merges into its container ahead of any child nodes.
+    // A body after a title is already in the right order.
+    if (widget is Flex && widget.children.last != child) {
+      hasFollowingSibling = true;
+    }
+    child = widget;
+    if (widget is IndexedSemantics) {
+      merge = hasFollowingSibling;
+      return false;
+    }
+    if (widget is GestureDetector && !widget.excludeFromSemantics) {
+      merge = widget.onTap != null || widget.onLongPress != null;
+    }
+    if (widget is Semantics) {
+      final properties = widget.properties;
+      if (widget.explicitChildNodes || properties.scopesRoute == true) {
+        return false;
+      }
+      merge =
+          properties.button == true ||
+          properties.header == true ||
+          (properties.headingLevel ?? 0) > 0 ||
+          properties.link == true ||
+          properties.textField == true ||
+          properties.onTap != null ||
+          properties.onLongPress != null;
+      // A plain container with a title and subtitle needs their combined
+      // label. A lone paragraph keeps its own stops, even inside a card.
+      if (widget.container) {
+        merge = merge || hasFollowingSibling;
+        return false;
+      }
+    }
+    return !merge;
+  });
+  return merge;
+}
+
+// A paragraph with embedded widgets registers more than one selectable.
+// Group them so the page cannot interleave text from another paragraph.
+class _SelectableParagraph extends StatefulWidget {
+  const _SelectableParagraph({required this.text, required this.render});
+
+  final TextSpan text;
+  final Widget Function(TextSpan, SelectionRegistrar) render;
+
+  @override
+  State<_SelectableParagraph> createState() => _SelectableParagraphState();
+}
+
+class _SelectableParagraphState extends State<_SelectableParagraph> {
+  final _selection = _ParagraphSelection();
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _selection.plain = widget.text.toPlainText(includeSemanticsLabels: false);
+    return SelectionContainer(
+      delegate: _selection,
+      child: widget.render(widget.text, _selection),
+    );
+  }
+}
+
+// Screen coordinates cannot tell which run comes first across a line break
+// or a change of direction. Use the same UTF-16 offsets as the paragraph.
+class _ParagraphSelection extends StaticSelectionContainerDelegate {
+  late String plain;
+  final _offsets = <Selectable, int>{};
+  int _next = 0;
+
+  @override
+  void add(Selectable selectable) {
+    // RenderParagraph registers its nonempty runs in source order, omitting
+    // each object replacement character. Widgets register separately below.
+    while (_next < plain.length &&
+        plain.codeUnitAt(_next) == PlaceholderSpan.placeholderCodeUnit) {
+      _next++;
+    }
+    _addAt(selectable, _next);
+    _next += selectable.contentLength;
+  }
+
+  void _addAt(Selectable selectable, int offset) {
+    _offsets[selectable] = offset;
+    super.add(selectable);
+  }
+
+  @override
+  void remove(Selectable selectable) {
+    _next = 0;
+    _removeAt(selectable);
+  }
+
+  void _removeAt(Selectable selectable) {
+    _offsets.remove(selectable);
+    super.remove(selectable);
+  }
+
+  @override
+  Comparator<Selectable> get compareOrder => (a, b) {
+    final byOffset = _offsets[a]!.compareTo(_offsets[b]!);
+    // Keep Flutter's normal ordering within a single embedded widget.
+    return byOffset != 0 ? byOffset : super.compareOrder(a, b);
+  };
+}
+
+Widget _selectionAt(int offset, Widget child) => Builder(
+  builder: (context) {
+    final selection = SelectionContainer.maybeOf(context);
+    if (selection is! _ParagraphSelection) return child;
+    return SelectionRegistrarScope(
+      registrar: _WidgetSelection(selection, offset),
+      child: child,
+    );
+  },
+);
+
+class _WidgetSelection implements SelectionRegistrar {
+  const _WidgetSelection(this.delegate, this.offset);
+
+  final _ParagraphSelection delegate;
+  final int offset;
+
+  @override
+  void add(Selectable selectable) => delegate._addAt(selectable, offset);
+
+  @override
+  void remove(Selectable selectable) => delegate._removeAt(selectable);
+
+  // A rebuild at the same offset need not re-register the widget's text.
+  @override
+  bool operator ==(Object other) =>
+      other is _WidgetSelection &&
+      other.delegate == delegate &&
+      other.offset == offset;
+
+  @override
+  int get hashCode => Object.hash(delegate, offset);
 }
 
 /// The text-spacing overrides from [MediaQuery] as a style, or null when none
@@ -370,6 +571,12 @@ TextSpan _withTextSpacing(TextSpan span, TextStyle override) {
   return _copyTextSpan(
     span,
     children: span.children?.map((child) {
+      if (child is DashronymAcronymSpan) {
+        return DashronymAcronymSpan(
+          child.trigger,
+          style: child.style!.merge(override),
+        );
+      }
       if (child is TextSpan && child.runtimeType == TextSpan) {
         return _withTextSpacing(child, override);
       }

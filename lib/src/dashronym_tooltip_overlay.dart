@@ -12,6 +12,7 @@ class DashronymTooltipOverlay extends StatelessWidget {
   const DashronymTooltipOverlay({
     super.key,
     required this.controller,
+    required this.interactive,
     required this.theme,
     required this.opacity,
     required this.scale,
@@ -28,6 +29,9 @@ class DashronymTooltipOverlay extends StatelessWidget {
 
   /// Controls insertion and removal of the overlay portal.
   final OverlayPortalController controller;
+
+  /// False while the card is still painting its exit animation.
+  final bool interactive;
 
   /// Effective tooltip theme.
   final DashronymTheme theme;
@@ -91,11 +95,19 @@ class DashronymTooltipOverlay extends StatelessWidget {
       layoutInfo.childPaintTransform,
       Offset.zero & layoutInfo.childSize,
     );
+    // A sliver can retain a row without painting it. Its zero transform
+    // projects the anchor to NaN before the scroll dismissal runs.
+    if (!anchorRect.isFinite) return const SizedBox.shrink();
     final tooltip = DashronymTooltipViewport(
       theme: theme,
       mediaQuery: mediaQuery,
       makeScrollable: makeScrollable,
-      child: tooltipBuilder(overlayContext),
+      // The portal inherits the article's selection registrar. Keep the
+      // definition out of page copies, including while it fades. A custom
+      // card can still provide a SelectableRegion of its own.
+      child: SelectionContainer.disabled(
+        child: Builder(builder: tooltipBuilder),
+      ),
     );
 
     // Escape is handled by DashronymInline's early key handler while the
@@ -117,6 +129,11 @@ class DashronymTooltipOverlay extends StatelessWidget {
         order: const NumericFocusOrder(1),
         child: FocusScope(
           node: tooltipFocusScope,
+          skipTraversal: !interactive,
+          // Not descendantsAreTraversable: Flutter would copy it into the
+          // skipTraversal of app-owned focus nodes in a custom card, and Tab
+          // could never reach them again.
+          descendantsAreFocusable: interactive,
           onFocusChange: onTooltipFocusChange,
           child: Stack(
             children: [
@@ -139,19 +156,27 @@ class DashronymTooltipOverlay extends StatelessWidget {
                     direction: Directionality.of(triggerContext),
                     viewportMargin: DashronymTooltipConstraints.outerGutter,
                   ),
-                  child: MouseRegion(
-                    opaque: false,
-                    onEnter: theme.enableHover ? (_) => onTooltipEnter() : null,
-                    onExit: theme.enableHover ? (_) => onTooltipExit() : null,
-                    child: FadeTransition(
-                      opacity: opacity,
-                      child: ScaleTransition(
-                        // Reduce Motion asks for cross-fades instead of motion, so keep
-                        // the card at full size and let it only fade.
-                        scale: (mediaQuery?.reduceMotion ?? false)
-                            ? kAlwaysCompleteAnimation
-                            : scale,
-                        child: tooltip,
+                  // The card keeps taps, drags and hover from the page behind
+                  // it. A browser also clears a selection on a press outside
+                  // its text, so count the card as part of that text.
+                  child: TapRegion(
+                    groupId: SelectableRegion,
+                    child: MouseRegion(
+                      onEnter: theme.enableHover
+                          ? (_) => onTooltipEnter()
+                          : null,
+                      onExit: theme.enableHover ? (_) => onTooltipExit() : null,
+                      child: FadeTransition(
+                        opacity: opacity,
+                        child: ScaleTransition(
+                          // Reduce Motion asks for cross-fades instead of
+                          // motion, so keep the card at full size and let it
+                          // only fade.
+                          scale: (mediaQuery?.reduceMotion ?? false)
+                              ? kAlwaysCompleteAnimation
+                              : scale,
+                          child: tooltip,
+                        ),
                       ),
                     ),
                   ),
@@ -164,6 +189,11 @@ class DashronymTooltipOverlay extends StatelessWidget {
     );
     // The layout-builder portal provides root-overlay constraints even when
     // the source lives in a tightly constrained WidgetSpan.
-    return Positioned.fill(child: result);
+    return Positioned.fill(
+      child: ExcludeSemantics(
+        excluding: !interactive,
+        child: IgnorePointer(ignoring: !interactive, child: result),
+      ),
+    );
   }
 }

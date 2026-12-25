@@ -47,7 +47,127 @@ void main() {
     expect(result.text, isEmpty);
     expect(result.inlineSpan, same(original.textSpan));
     expect(result.textScaler, const TextScaler.linear(1.2));
+    await tester.pumpWidget(testHost(result));
+    final rendered = tester.widget<RichText>(find.byType(RichText));
+    expect(
+      (rendered.text as TextSpan).children!.single,
+      same(original.textSpan),
+    );
   });
+
+  testWidgets(
+    'bare terms cannot match part of a word across rich text spans',
+    (tester) async {
+      const source = TextSpan(
+        text: 'CAF',
+        children: [
+          TextSpan(
+            text: 'É ',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          TextSpan(
+            text: 'in',
+            children: [TextSpan(text: 'SDK ')],
+          ),
+          TextSpan(
+            text: 'SDK',
+            children: [TextSpan(text: '2 ')],
+          ),
+          TextSpan(text: 'SDK'),
+          TextSpan(text: ''),
+          TextSpan(text: '_ '),
+          TextSpan(text: 'e'),
+          TextSpan(text: '\u0301'),
+          TextSpan(text: 'SDK '),
+          TextSpan(text: 'SDK'),
+          TextSpan(text: '\u0301 '),
+          TextSpan(text: 'SD'),
+          TextSpan(text: 'K '),
+          TextSpan(text: 'x', semanticsLabel: 'letter '),
+          TextSpan(text: 'SDK'),
+        ],
+      );
+      await tester.pumpWidget(
+        testHost(
+          const Text.rich(source).dashronyms(
+            registry: DashronymRegistry({
+              'CAF': 'Prefix',
+              'SD': 'Partial',
+              'SDK': 'Kit',
+            }),
+          ),
+        ),
+      );
+      expect(find.byType(DashronymInline), findsNothing);
+      final rendered = tester.widget<RichText>(find.byType(RichText));
+      expect((rendered.text as TextSpan).children!.single, same(source));
+    },
+  );
+
+  testWidgets(
+    'rich boundaries respect markers, other scripts, accents and widgets',
+    (tester) async {
+      const source = TextSpan(
+        children: [
+          TextSpan(text: 'この'),
+          TextSpan(text: 'SDK'),
+          TextSpan(text: 'を x'),
+          TextSpan(text: '(API)'),
+          TextSpan(text: 'y', semanticsLabel: 'letter'),
+          WidgetSpan(child: SizedBox.square(dimension: 10)),
+          TextSpan(text: 'SDK'),
+          WidgetSpan(child: SizedBox.square(dimension: 10)),
+          TextSpan(text: '❤'),
+          TextSpan(text: '\uFE0FAPI'),
+          TextSpan(text: '.'),
+        ],
+      );
+      await tester.pumpWidget(
+        testHost(
+          const Text.rich(source).dashronyms(
+            registry: DashronymRegistry({'SDK': 'Kit', 'API': 'Interface'}),
+          ),
+        ),
+      );
+      final terms = tester.widgetList<DashronymInline>(
+        find.byType(DashronymInline),
+      );
+      expect(terms.map((term) => term.acronym), ['SDK', 'API', 'SDK', 'API']);
+    },
+  );
+
+  testWidgets(
+    'rich text reuses unchanged branches and respects each term style',
+    (
+      tester,
+    ) async {
+      const prose = TextSpan(
+        text: ' and ',
+        children: [TextSpan(text: 'then ')],
+      );
+      const source = TextSpan(
+        children: [
+          TextSpan(text: 'SDK', style: TextStyle(fontSize: 18)),
+          prose,
+          TextSpan(text: '(API)', style: TextStyle(fontSize: 24)),
+        ],
+      );
+      await tester.pumpWidget(
+        testHost(
+          const Text.rich(source).dashronyms(
+            registry: DashronymRegistry({'SDK': 'Kit', 'API': 'Interface'}),
+          ),
+        ),
+      );
+      final rendered = tester.widget<RichText>(find.byType(RichText));
+      expect(_walkSpans(rendered.text).any((s) => identical(s, prose)), isTrue);
+      final terms = tester.widgetList<DashronymInline>(
+        find.byType(DashronymInline),
+      );
+      expect(terms.map((term) => term.textStyle!.fontSize), [18, 24]);
+      expect(source.toPlainText(), 'SDK and then (API)');
+    },
+  );
 
   testWidgets(
     'Text.rich processes nested text and preserves authored span metadata',
@@ -104,15 +224,19 @@ void main() {
         find.byKey(const ValueKey('existing-widget-span')),
         findsOneWidget,
       );
+      final richText = tester
+          .widgetList<RichText>(find.byType(RichText))
+          .firstWhere(
+            (widget) => widget.text
+                .toPlainText(includePlaceholders: true)
+                .contains('Use '),
+          );
+      final flattened = _walkSpans(richText.text).toList();
+      final term = flattened.whereType<TextSpan>().singleWhere(
+        (span) => span.text == 'API',
+      );
       expect(
-        tester
-            .widget<Text>(
-              find.descendant(
-                of: find.byType(DashronymInline),
-                matching: find.text('API'),
-              ),
-            )
-            .style,
+        term.style,
         isA<TextStyle>()
             .having((style) => style.color, 'color', Color(0xFFF44336))
             .having(
@@ -122,20 +246,9 @@ void main() {
             ),
       );
 
-      final richText = tester
-          .widgetList<RichText>(find.byType(RichText))
-          .firstWhere(
-            (widget) => widget.text
-                .toPlainText(includePlaceholders: true)
-                .contains('Use '),
-          );
-      final flattened = _walkSpans(richText.text).toList();
-      expect(
-        flattened.whereType<WidgetSpan>().any(
-          (span) => identical(span, existingWidget),
-        ),
-        isTrue,
-      );
+      final embedded = flattened.whereType<WidgetSpan>().single;
+      expect(embedded.alignment, existingWidget.alignment);
+      expect(find.byWidget(existingWidget.child), findsOneWidget);
       expect(flattened.any((span) => identical(span, labelledSpan)), isTrue);
 
       final preservedPlain = flattened.whereType<TextSpan>().firstWhere(
@@ -174,6 +287,153 @@ void main() {
     );
 
     expect(find.byType(DashronymInline), findsOneWidget);
+  });
+
+  testWidgets(
+    'a split span gives its identifier to the first spoken run only',
+    (tester) async {
+      final registry = DashronymRegistry({'SDK': 'Kit'});
+      for (final (text, label, first) in [
+        (' SDK and SDK', null, 'SDK'),
+        ('Use SDK and SDK', null, 'Use'),
+        ('Use SDK and SDK', 'Our kits', 'SDK'),
+      ]) {
+        await tester.pumpWidget(
+          testHost(
+            Center(
+              child: DashronymText.rich(
+                TextSpan(text: text, semanticsIdentifier: 'source'),
+                semanticsLabel: label,
+                registry: registry,
+              ),
+            ),
+          ),
+        );
+        final nodes = tester.semantics.simulatedAccessibilityTraversal();
+        expect(
+          nodes
+              .where((node) => node.identifier == 'source')
+              .map(
+                (node) => node.label.trim(),
+              ),
+          [first],
+          reason: 'Text "$text" with paragraph label "$label"',
+        );
+        final terms = nodes.where((node) => node.label == 'SDK');
+        expect(terms.map((node) => node.identifier), [
+          first == 'SDK' ? 'source' : '',
+          '',
+        ]);
+      }
+    },
+  );
+
+  testWidgets(
+    'a paragraph label replaces labeled prose but preserves labeled links',
+    (tester) async {
+      var taps = 0;
+      final link = TapGestureRecognizer()..onTap = () => taps++;
+      addTearDown(link.dispose);
+      for (final registry in [
+        DashronymRegistry({'SDK': 'Kit'}),
+        DashronymRegistry.empty(),
+      ]) {
+        await tester.pumpWidget(
+          testHost(
+            Center(
+              child: DashronymText.rich(
+                TextSpan(
+                  children: [
+                    const TextSpan(text: 'Use ', semanticsLabel: 'Use our'),
+                    const TextSpan(text: 'SDK '),
+                    TextSpan(
+                      text: 'docs',
+                      semanticsLabel: 'documentation',
+                      recognizer: link,
+                    ),
+                  ],
+                ),
+                semanticsLabel: 'Use our',
+                registry: registry,
+              ),
+            ),
+          ),
+        );
+        final nodes = tester.semantics.simulatedAccessibilityTraversal();
+        expect(
+          nodes.map((node) => node.label.trim()).where((s) => s.isNotEmpty),
+          ['Use our', if (registry.isNotEmpty) 'SDK', 'documentation'],
+        );
+        tester.semantics.tap(find.semantics.byLabel('documentation'));
+      }
+      expect(taps, 2);
+    },
+  );
+
+  testWidgets('a link made entirely of terms keeps its action and text', (
+    tester,
+  ) async {
+    var taps = 0;
+    final link = TapGestureRecognizer()..onTap = () => taps++;
+    addTearDown(link.dispose);
+    final registry = DashronymRegistry({'SDK': 'Kit', 'API': 'Interface'});
+    for (final text in ['SDK', ' (SDK) ', 'SDK API']) {
+      await tester.pumpWidget(
+        testHost(
+          Center(
+            child: DashronymText.rich(
+              TextSpan(
+                text: text,
+                recognizer: link,
+                semanticsIdentifier: 'link',
+              ),
+              registry: registry,
+            ),
+          ),
+        ),
+      );
+      final node = find.semantics.byLabel(text).evaluate().single;
+      expect(node.identifier, 'link');
+      expect(node.flagsCollection.isLink, isTrue);
+      await tester.tap(find.byType(DashronymText));
+      tester.semantics.tap(find.semantics.byLabel(text));
+      await tester.pumpAndSettle();
+      expect(find.byType(DashronymInline), findsNothing);
+    }
+    expect(taps, 6);
+  });
+
+  testWidgets('a mixed link keeps its prose action and term disclosure', (
+    tester,
+  ) async {
+    var taps = 0;
+    final link = TapGestureRecognizer()..onTap = () => taps++;
+    addTearDown(link.dispose);
+    await tester.pumpWidget(
+      testHost(
+        Center(
+          child: DashronymText.rich(
+            TextSpan(
+              text: 'Read the (SDK)',
+              recognizer: link,
+              semanticsIdentifier: 'link',
+            ),
+            semanticsLabel: 'Documentation',
+            registry: DashronymRegistry({'SDK': 'Kit'}),
+          ),
+        ),
+      ),
+    );
+    final prose = find.semantics.byLabel('Read the ');
+    expect(prose.evaluate().single.identifier, 'link');
+    tester.semantics.tap(prose);
+    final start = tester.getTopLeft(find.byType(DashronymText));
+    await tester.tapAt(start + const Offset(4, 6));
+    expect(taps, 2);
+    await tester.tap(find.bySemanticsLabel('SDK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kit'), findsOneWidget);
+    expect(taps, 2);
   });
 
   testWidgets(
@@ -264,7 +524,7 @@ void main() {
         .widgetList<RichText>(find.byType(RichText))
         .singleWhere(
           (widget) => _walkSpans(widget.text).any(
-            (span) => span is WidgetSpan,
+            (span) => span is TextSpan && span.text == 'SDK',
           ),
         );
     expect(richText.text.style?.fontWeight, FontWeight.bold);
@@ -290,7 +550,7 @@ void main() {
         .widgetList<RichText>(find.byType(RichText))
         .singleWhere(
           (widget) => _walkSpans(widget.text).any(
-            (span) => span is WidgetSpan,
+            (span) => span is TextSpan && span.text == 'SDK',
           ),
         );
     expect(richText.text.style?.fontSize, 22);

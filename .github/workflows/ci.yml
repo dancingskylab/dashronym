@@ -14,14 +14,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # The pubspec minimum is also the latest stable release, so one strict lane
-  # covers both until Flutter ships a newer stable.
-  LATEST_FLUTTER_VERSION: "3.50.0"
-
 jobs:
   validate:
-    name: Flutter ${{ matrix.flutter-version }}
+    name: Flutter ${{ matrix.flutter-version || 'latest stable' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -29,10 +24,15 @@ jobs:
       matrix:
         flutter-version:
           - "3.50.0"
+          # Leave the version unset to follow the stable channel.
+          - ""
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          # The comparison builds the same harness against the base revision.
+          fetch-depth: 0
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -48,17 +48,11 @@ jobs:
         run: flutter pub get
 
       - name: Verify formatting
-        if: matrix.flutter-version == env.LATEST_FLUTTER_VERSION
+        if: matrix.flutter-version == ''
         run: dart format --output=none --set-exit-if-changed .
 
-      - name: Keep lib free of design-system dependencies
-        shell: bash
-        run: |
-          pattern="package:(flutter/(material|cupertino)\.dart|material_ui/|cupertino_ui/)"
-          if grep -rnE "^\s*(import|export)\s+['\"]${pattern}" lib; then
-            echo "lib/ must stay design-system agnostic; see CONTRIBUTING.md."
-            exit 1
-          fi
+      - name: Check public API and consumer against 0.3.0 and checkout
+        run: python3 .github/scripts/check_compatibility.py
 
       - name: Lint the agent skills
         run: python3 .github/scripts/check_skills.py skills
@@ -66,9 +60,17 @@ jobs:
       - name: Run strict static analysis
         run: flutter analyze --fatal-infos
 
-      - name: Run tests
+      - name: Run tests including the design-system guard for lib/ and test/
         # Pixel goldens are verified on their canonical macOS renderer below.
         run: flutter test --exclude-tags golden
+
+      - name: Compare compiled parser performance
+        if: matrix.flutter-version == '3.50.0'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'v0.3.0' }}
+        run: |
+          python3 -m unittest discover -s example/benchmark
+          python3 example/benchmark/compare_parser.py "$BASE"
 
       - name: Analyze the example app
         working-directory: example
@@ -81,7 +83,7 @@ jobs:
         run: flutter test
 
       - name: Build API documentation without warnings
-        if: matrix.flutter-version == env.LATEST_FLUTTER_VERSION
+        if: matrix.flutter-version == ''
         shell: bash
         run: |
           set -o pipefail
@@ -92,7 +94,7 @@ jobs:
           fi
 
       - name: Validate package publication
-        if: matrix.flutter-version == env.LATEST_FLUTTER_VERSION
+        if: matrix.flutter-version == ''
         run: dart pub publish --dry-run
 
   canary:
@@ -125,12 +127,11 @@ jobs:
         run: flutter test --exclude-tags golden
 
   web:
-    # Web keyboard and semantics behave differently (for example, Enter maps
-    # to ButtonActivateIntent). Never blocks merges.
-    name: Web tests on Chrome (non-blocking)
+    # Enter maps to ButtonActivateIntent on the web. Guard web interaction
+    # and semantics separately from the VM suite.
+    name: Web tests on Chrome
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    continue-on-error: true
 
     steps:
       - name: Check out repository
@@ -139,7 +140,6 @@ jobs:
       - name: Set up latest supported Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.LATEST_FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -148,6 +148,15 @@ jobs:
 
       - name: Run tests on Chrome
         run: flutter test --platform chrome --exclude-tags golden
+
+      - name: Run example tests on Chrome
+        working-directory: example
+        run: flutter test --platform chrome
+
+      - name: Check reading order and keyboard focus in Chrome's accessibility tree
+        run: |
+          (cd example && flutter build web --no-web-resources-cdn)
+          node .github/scripts/check_web_accessibility.mjs
 
   coverage:
     name: Coverage
@@ -161,7 +170,6 @@ jobs:
       - name: Set up latest supported Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.LATEST_FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -197,10 +205,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up latest supported Flutter
+      - name: Set up pinned Flutter for golden comparisons
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.LATEST_FLUTTER_VERSION }}
+          flutter-version: "3.50.0"
           channel: stable
           cache: true
 

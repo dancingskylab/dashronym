@@ -22,7 +22,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('SDK'));
+      await tester.tap(find.bySemanticsLabel('SDK'));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
@@ -47,7 +47,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('SDK'));
+    await tester.tap(find.bySemanticsLabel('SDK'));
     await tester.pumpAndSettle();
 
     final theme = Theme.of(tester.element(find.byType(Scaffold)));

@@ -60,7 +60,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('SDK'));
+      await tester.tap(find.bySemanticsLabel('SDK'));
       await tester.pumpAndSettle();
 
       await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));

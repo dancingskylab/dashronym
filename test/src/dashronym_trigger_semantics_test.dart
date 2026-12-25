@@ -41,7 +41,7 @@ List<SemanticsNode> _nodesLabeled(String label) {
       .toList();
 }
 
-/// The trigger's node; an open card repeats the acronym as plain text.
+/// The trigger remains the only node labeled with just the acronym.
 SemanticsNode _triggerNode(String acronym) {
   return _nodesLabeled(acronym)
       .where((node) => node.getSemanticsData().flagsCollection.isButton)
@@ -189,20 +189,13 @@ void main() {
     _perform('SDK', SemanticsAction.tap);
     await tester.pumpAndSettle();
 
-    final order = _readingOrder(tester);
-    final trigger = order.indexOf('SDK');
-    expect(order.indexOf('Before'), lessThan(trigger), reason: '$order');
-    expect(
-      order.indexOf('Definition for SDK | Software Development Kit'),
-      trigger + 1,
-      reason: '$order',
-    );
-    expect(
-      order.indexOf('Hide definition for SDK'),
-      greaterThan(trigger + 1),
-      reason: '$order',
-    );
-    expect(order.indexOf('After'), order.length - 1, reason: '$order');
+    expect(_readingOrder(tester), [
+      'Before',
+      'SDK',
+      'Definition for SDK | Software Development Kit',
+      'Hide definition for SDK',
+      'After',
+    ]);
     semantics.dispose();
   });
 }
